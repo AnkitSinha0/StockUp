@@ -1,0 +1,14 @@
+# Raw exchange data must never be published (SPEC §2.4)
+data/
+*.db
+*.db-wal
+*.db-shm
+
+# Build output
+bin/
+*.exe
+
+# Python (Phase 9+)
+.venv/
+__pycache__/
+*.parquet

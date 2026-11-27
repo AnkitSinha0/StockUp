@@ -1,0 +1,145 @@
+// Command stockup is a long-term stock-selection engine for NSE stocks.
+// It advises; a human decides and places every order by hand. Not investment advice.
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"os"
+	"time"
+
+	"github.com/AnkitSinha0/stockup/internal/config"
+	"github.com/AnkitSinha0/stockup/internal/pit"
+	"github.com/AnkitSinha0/stockup/internal/raw"
+	"github.com/AnkitSinha0/stockup/internal/store"
+)
+
+const usage = `stockup — long-term NSE stock selection (advice only; you place orders by hand)
+
+Usage:
+  stockup config check [-config path]   validate config, print the rules hash
+  stockup migrate      [-config path]   create or upgrade the database
+  stockup raw verify   [-config path]   re-hash every saved raw file, list orphans
+  stockup fetch        ...              (Phase 1)
+
+The default config is config/config.yaml under the current folder.
+`
+
+func main() {
+	if err := run(os.Args[1:]); err != nil {
+		fmt.Fprintln(os.Stderr, "error:", err)
+		os.Exit(1)
+	}
+}
+
+func run(args []string) error {
+	if len(args) == 0 {
+		fmt.Print(usage)
+		return errors.New("no command")
+	}
+	cmd, rest := args[0], args[1:]
+	if (cmd == "config" || cmd == "raw") && len(rest) > 0 {
+		cmd, rest = cmd+" "+rest[0], rest[1:]
+	}
+	switch cmd {
+	case "config check":
+		return configCheck(rest)
+	case "migrate":
+		return migrate(rest)
+	case "raw verify":
+		return rawVerify(rest)
+	case "fetch":
+		return errors.New("fetch arrives in Phase 1 (NSE bhavcopy)")
+	case "help", "-h", "--help":
+		fmt.Print(usage)
+		return nil
+	}
+	fmt.Print(usage)
+	return fmt.Errorf("unknown command %q", cmd)
+}
+
+func loadConfig(name string, args []string) (*config.Config, error) {
+	fs := flag.NewFlagSet(name, flag.ContinueOnError)
+	path := fs.String("config", "config/config.yaml", "path to config.yaml")
+	if err := fs.Parse(args); err != nil {
+		return nil, err
+	}
+	if fs.NArg() > 0 {
+		return nil, fmt.Errorf("%s: unexpected arguments %v", name, fs.Args())
+	}
+	return config.Load(*path)
+}
+
+func configCheck(args []string) error {
+	c, err := loadConfig("config check", args)
+	if err != nil {
+		return err
+	}
+	hash, canonical := c.RulesHash()
+	fmt.Printf("config OK: %s\n", c.File)
+	fmt.Printf("  data dir:    %s\n", c.Paths.DataDir)
+	fmt.Printf("  database:    %s\n", c.Paths.DBFile)
+	fmt.Printf("  fetch gap:   %s\n", c.Fetch.MinGap)
+	fmt.Printf("  market open: %02d:%02d IST, close %02d:%02d IST\n",
+		c.Market.OpenMinute/60, c.Market.OpenMinute%60, c.Market.CloseMinute/60, c.Market.CloseMinute%60)
+	fmt.Printf("  rules hash:  %s\n", hash)
+	fmt.Printf("  hashed text: %s\n", canonical)
+	return nil
+}
+
+func migrate(args []string) error {
+	c, err := loadConfig("migrate", args)
+	if err != nil {
+		return err
+	}
+	ctx := context.Background()
+	db, err := store.Open(ctx, c.Paths.DBFile)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	done, err := store.Migrate(ctx, db)
+	for _, m := range done {
+		fmt.Printf("applied %04d_%s\n", m.Version, m.Name)
+	}
+	if err != nil {
+		return err
+	}
+	if len(done) == 0 {
+		fmt.Println("database already up to date")
+	}
+	hash, canonical := c.RulesHash()
+	if err := store.RecordRules(ctx, db, hash, canonical, time.Now()); err != nil {
+		return err
+	}
+	fmt.Printf("database: %s\nrules hash recorded: %s\n", c.Paths.DBFile, hash)
+	return nil
+}
+
+func rawVerify(args []string) error {
+	c, err := loadConfig("raw verify", args)
+	if err != nil {
+		return err
+	}
+	ctx := context.Background()
+	db, err := store.Open(ctx, c.Paths.DBFile)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	s := &raw.Store{Dir: c.Paths.RawDir(), DB: db}
+	n, problems, err := s.Verify(ctx)
+	if err != nil {
+		return err
+	}
+	for _, p := range problems {
+		fmt.Printf("PROBLEM %s: %s\n", p.RelPath, p.Issue)
+	}
+	fmt.Printf("checked %d raw file(s) at %s, %d problem(s)\n", n, pit.FormatIST(time.Now()), len(problems))
+	if len(problems) > 0 {
+		return errors.New("raw store is not clean")
+	}
+	return nil
+}

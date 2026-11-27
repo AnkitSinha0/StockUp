@@ -1,0 +1,3 @@
+# Keep LF everywhere. Migration files are checksummed (internal/store/migrate.go); a CRLF
+# checkout would change their sha256 and make migrate refuse an existing database.
+* text=auto eol=lf

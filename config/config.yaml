@@ -1,0 +1,30 @@
+# stockUp configuration. Every threshold lives here, never in code.
+#
+# `stockup config check` prints a "rules hash". It covers only the sections that change
+# what the engine decides (market, disclosure_deadlines and, later, the strategy). It does
+# not change when you edit comments, reorder keys, move the data folder or change how
+# politely we fetch. Every score, order and fill will record this hash.
+
+# Where things live. Relative paths are resolved from this file's folder, not from where
+# you run the command. Not part of the rules hash.
+paths:
+  data_dir: ../data
+  db_file: ../data/stockup.db
+
+# How we talk to exchange websites. Not part of the rules hash.
+fetch:
+  min_gap_seconds: 3      # at least 3 s between requests (SPEC §2.5); lower values are rejected
+  user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"
+
+# NSE trading hours, in India time (IST, UTC+05:30, no daylight saving).
+# A rebalance "at the open" on day D may use facts published up to the open time on D.
+market:
+  open_time: "09:15"
+  close_time: "15:30"
+
+# SEBI LODR Regulation 33: companies get up to 45 days after a quarter ends and 60 days
+# after the financial year ends to publish results. When a filing's real publish time is
+# unknown, stockUp assumes the worst case (the deadline) so a backtest never sees it early.
+disclosure_deadlines:
+  quarterly_days: 45
+  annual_days: 60

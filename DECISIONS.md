@@ -1,0 +1,84 @@
+# Decisions
+
+## [2026-11-27] Build stockUp from scratch instead of extending moatscan
+Why: the research found three biases that make most backtests lie: survivorship, look-ahead and identity errors. moatscan's foundations sit on exactly those three:
+- Companies are keyed by a name string.
+- Screener's restated history is the base series, and it carries no filing dates.
+- The universe is today's Nifty 500 list.
+
+Fixing that means changing the key and time model of every table, which is a rewrite either way. A fresh repo lets the time model (`period` / `available_at` / `ingested_at`) and the dated security master be the first migration rather than a retrofit.
+
+Alternative considered: grow moatscan phase by phase. Rejected: every existing table and metric would need a migration and a re-check. moatscan's lessons and NSE notes stay usable as references.
+
+Would flip if: the new XBRL pipeline turns out to need most of moatscan's context-repair logic verbatim. Even then, port that one package with its tests, not the repo.
+
+## [2026-11-27] Stack: Go + pure-Go SQLite for everything through the paper ledger; Python only for the ML challenger
+Why:
+- The hard parts of stockUp are correctness problems: parsing, point-in-time joins, corporate-action adjustment, an exact-to-the-paisa ledger. Go's explicit types and errors and its single binary suit those, and the user is learning Go.
+- SQLite fits a single-user engine. NSE stocks over 20 years of daily bars come to about 15M price rows, which is fine with indexes.
+- The pure-Go driver is required because there's no gcc on this machine.
+- Python enters only at Phase 9, because LightGBM and the evaluation libraries live there. Go has no equivalent.
+- A Parquet file is the only interface between the two languages, so either side can be swapped.
+
+Alternative considered: all Python (pandas, Qlib). Rejected: the evidence says data hygiene beats model sophistication, and Python's loose typing makes look-ahead bugs easier to write and harder to see.
+
+Alternative considered: DuckDB for analytics. Rejected for now: its Go driver needs cgo.
+
+Would flip if: backtest queries over the price table take minutes rather than seconds even with proper indexes (DuckDB via Python, or Postgres), or gcc gets installed (then DuckDB in Go).
+
+## [2026-11-27] Official exchange data only; no Screener
+Why:
+- Screener exports carry no filing dates.
+- They show the latest restated numbers.
+- They cover only surviving companies.
+- Their terms allow personal, non-commercial use only.
+
+Each of those defeats the point-in-time requirement. NSE XBRL filings carry broadcast timestamps, and SEBI's December 2024 policy classifies them as freely available for research.
+
+The cost is history: official XBRL starts September 2018, so a clean stock-level backtest covers about 8 years. To check that a factor premium exists in India at all, we use the free IIMA factor library (1993+). We don't pretend 8 years proves more than it does.
+
+Alternative considered: Screener's 10-year history as a "biased prototype" layer, as the report suggests. Rejected for v1, because two data paths double the parsing and reconciliation work for a layer whose results we'd have to discount anyway.
+
+Would flip if: Phase 7 shows 8 years is too short to say anything (e.g. t-statistics never exceed 1 on any factor). Then add the biased layer, clearly tagged, or buy a CMIE Prowess academic license.
+
+## [2026-11-27] Orders are placed by hand; stockUp never touches a broker order API
+Why:
+- Manual orders keep SEBI's retail algo framework out of scope: no static IP, algo ID or registration.
+- A human approves every trade, which matches "the tool advises, the human decides".
+- At quarterly rebalancing that is about 10 orders every 3 months, so automating them saves nothing.
+
+Read-only data APIs (Upstox or Fyers for live prices) are allowed.
+
+Alternative considered: OpenAlgo or a Kite order integration for paper-to-live parity. Rejected: there's no benefit at this trading frequency, and it brings regulatory obligations.
+
+Would flip if: rebalancing becomes monthly with 30+ orders, and the manual step itself starts causing fill errors.
+
+## [2026-11-27] Instants are INTEGER Unix seconds (UTC) in SQLite; India time is a fixed +05:30 zone
+Why: integers compare and sort correctly in SQL. Text timestamps sort wrongly as soon as two formats or zones get mixed. NSE prints India time without a zone, so `time.Parse` would silently read it as UTC and make every fact 5.5 hours late. That error passes unnoticed and just makes a backtest look slightly worse or better. IST has no daylight saving, so a fixed zone is exact and doesn't depend on the OS time-zone database, which Windows often lacks. Calendar days (period, valid_from) are TEXT 'YYYY-MM-DD', checked with SQLite `date()`.
+Alternative considered: RFC 3339 text with offsets. Rejected: comparing in SQL needs every row normalised, and one row without an offset breaks ordering. `time.LoadLocation("Asia/Kolkata")` was also rejected, because it can fail on a machine without tzdata.
+Would flip if: we need sub-second ordering (e.g. two filings in the same second where order matters). Then use Unix milliseconds.
+
+## [2026-11-27] An unknown publish time becomes the legal deadline (23:59:59 IST on period end + 45/60 days), flagged as estimated
+Why: guessing late costs a little freshness, while guessing early invents skill. The worst legal case is the only assumption that can never leak the future. The `Estimated` flag lets later analysis measure how much of a result rests on estimates. A zero time is rejected (`ErrNoTime`): "unknown" has to be said explicitly.
+Alternative considered: period end plus a typical lag (e.g. 30 days). Rejected, because "typical" is a statistic about other companies, and some companies file late every time.
+Would flip if: a company is found filing after the deadline (it happens, with penalties). Then the estimate needs a per-company late-filer margin.
+
+## [2026-11-27] Security identity is an internal id; symbols, ISINs, BSE codes and names are dated labels, with overlaps blocked by database triggers
+Why: renames, ISIN changes after splits, demergers and ticker reuse all happen on NSE. `Resolve` takes a date and has no form without one. Two overlap rules live in SQLite triggers rather than in Go: one label belongs to one security at a time, and a security has one label of each kind at a time. No future import path can skip them. History is append-only, except that an open label may be closed once. A mutation test confirmed that dropping the ticker-reuse rule fails the test suite.
+Alternative considered: ISIN as the primary key, which many practitioners use. Rejected because ISINs change after face-value splits, so one company would become two "securities" at every split.
+Would flip if: SQLite trigger maintenance gets painful across many label kinds. Then move the checks to Go plus a unique partial index, keeping the same tests.
+
+## [2026-11-27] Raw files: versioned per (source, key), written once, read-only, never overwritten; identical bytes are stored once
+Why: if an exchange re-publishes a corrected file, the backtest must be able to say which bytes it used. The schema rule is (source, logical_key, version) with a sha256; triggers forbid UPDATE and DELETE; files get the read-only attribute; Windows `os.Rename` overwrites silently, so an existence check runs first. Bytes are stored exactly as received, including CRLF. `stockup raw verify` re-hashes everything and reports orphans.
+Alternative considered: keep only the latest file per date. Rejected, because it destroys the evidence for any backtest run before the correction.
+Would flip if: disk use matters (it won't: a bhavcopy is ~100 KB/day, about 0.5 GB for 20 years).
+
+## [2026-11-27] The rules hash covers only decision-relevant settings, as canonical JSON with a format version
+Why: the hash will later stamp every score, order and fill. Comments, key order, data paths and fetch politeness don't change what the engine decides, so they must not change the hash. Hashing the decoded struct (encoding/json, with a fixed field order) instead of the file bytes gives that for free. `rules_format` changes whenever the hashed layout changes, so old and new hashes can't collide. Each hash is stored with its exact canonical text in `rules_snapshots`. Tests prove that four kinds of edit leave the hash alone and that two value changes alter it.
+Alternative considered: sha256 of the YAML file. Rejected, because a reworded comment would break the link between a past decision and its rules.
+Would flip if: an operational setting starts affecting decisions (e.g. a fetch failure policy that changes which stocks get scored). Then move that setting into the hashed view and bump `rules_format`.
+
+## [2026-11-27] Ledger money is int64 paise, with no float-to-paise function at all
+Why: the paper ledger must match broker contract notes to the paisa, across hundreds of trades. Money enters only as text (`ParseRupees`) or as exact integers (`Rupees`). More than 2 decimal places is an error, not a rounding. With no float constructor, the leak is impossible by construction rather than by review. `Float()` exists one way, for analytics.
+Alternative considered: `shopspring/decimal`. Rejected: it's a dependency for something that integers already do exactly, at the ₹ scale.
+Would flip if: we need fractional paise, e.g. per-share charges below 1 paisa that are only rounded on the contract total. Then use int64 in 1/10000 rupee units, and round at the contract-note boundary.
