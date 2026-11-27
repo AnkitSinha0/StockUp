@@ -82,3 +82,46 @@ Would flip if: an operational setting starts affecting decisions (e.g. a fetch f
 Why: the paper ledger must match broker contract notes to the paisa, across hundreds of trades. Money enters only as text (`ParseRupees`) or as exact integers (`Rupees`). More than 2 decimal places is an error, not a rounding. With no float constructor, the leak is impossible by construction rather than by review. `Float()` exists one way, for analytics.
 Alternative considered: `shopspring/decimal`. Rejected: it's a dependency for something that integers already do exactly, at the ₹ scale.
 Would flip if: we need fractional paise, e.g. per-share charges below 1 paisa that are only rounded on the contract total. Then use int64 in 1/10000 rupee units, and round at the contract-note boundary.
+
+## [2026-11-28] Bhavcopy format is chosen by date: legacy up to 5 Jul 2024, UDiFF from 8 Jul 2024 (config `prices.udiff_from`)
+Why: a survey of real files showed no single format covers the whole history.
+- Legacy files exist until 5 Jul 2024 and return 404 afterwards. UDiFF files exist from 5 Jul 2024 onward and return 404 for 2023, 2018 and 2010.
+- 5 Jul 2024 exists in both formats and matches row for row (1,906 EQ rows; TCS identical to the paisa). That's a free cross-check of the two parsers.
+- Both parsers find columns by header name, not position. A missing required column is a hard error that names the column, so a format change can't silently shift values.
+Alternative considered: probing both URLs for every day. Rejected, because it would double the requests to NSE for no information.
+Would flip if: NSE back-fills UDiFF files for older years. UDiFF carries ISIN and company name for every day, so it would then be the better source.
+
+## [2026-11-28] A price file's available_at is the zip entry's own timestamp, with DOS-only times read as India time
+Why: the zip entry time is when NSE wrote the file, roughly when it became public. Real values: 06:14 the next morning in 2005, 03:30 the next morning in early 2005, 17:33 in 2024, 16:30 in 2026.
+- The trap: legacy zips from 2024 carry only an MS-DOS date and time, with no time zone, and Go reports that as UTC. Read literally, "17:33 UTC" moves the file 5.5 hours later. The parser rereads such a wall-clock time as IST. Zips with an extended timestamp are already a real instant and are left alone.
+- Sanity window: a time outside [close, close + 5 days] is replaced by a conservative estimate (end of the next calendar day), and the file is flagged `available_estimated`.
+- A test covers both zip kinds, and a mutation check showed it fails if the fix is removed.
+Alternative considered: a fixed "published at 18:00" rule. Rejected: early files appeared the next morning, so a fixed evening time would let a backtest trade on 2005 prices hours before they existed.
+Would flip if: NSE's archive regenerates old zips (their times would jump to the regeneration date). The sanity window would then flag them as estimates rather than trust them.
+
+## [2026-11-28] Identity from bhavcopies: ISIN first, same issuer code means same company, otherwise a reused ticker is a new company
+Why: from 2011 onward rows carry an ISIN, which is stable except at face-value splits. A split changes only the ISIN's serial, not its issuer code (INE467B01029 → INE467B01037). So:
+- a new ISIN with the same issuer code, under the same symbol, with the old ISIN not trading that day, is the same company;
+- a different issuer code is a new company taking over the ticker. The old holder's symbol is closed the day after its last trade.
+The real 1–12 July 2024 run found:
+- 1 rename (IBREALEST → EMBDL, Indiabulls Real Estate → Equinox India Developments) kept as one security, with unbroken prices;
+- 3 split-style ISIN changes (PGEL, REMSONSIND, VERTOZ);
+- that week's IPOs (Allied Blenders, Emcure, Bansal Wire) as new securities.
+Files before ~2011 have no ISIN. For those years a symbol is matched by name only, and the first ISIN later attaches to that history. The known blind spot is a ticker reused before 2011, or a pre-2011 rename (it would look like a delisting plus a new listing). Phase 2's NSE symbol-change list fixes it.
+Alternative considered: keying on NSE's internal instrument id (`FinInstrmId`). Rejected: it exists only in UDiFF files (2024+), so the 20-year history can't use it.
+Would flip if: the symbol-change list shows the issuer-code rule merging two different companies. Then require that the symbol-change list confirms each ISIN change.
+
+## [2026-11-28] Weekends are skipped, but a missed weekend session is detected from previous closes; a recent 404 means "not yet", not "holiday"
+Why: requesting every Saturday and Sunday since 2005 would cost about 2,250 extra requests (nearly 2 hours at 3 s each) for a handful of special sessions, such as Budget Saturdays and Diwali muhurat trading. Instead, every file's "previous close" column is compared with the last stored closes. If more than half disagree (`missed_session_share`), a session was missed, and the skipped weekend days in between are fetched first. Ordinary corporate actions change only a few stocks' previous closes, so they don't trigger it.
+- A 404 for a weekday older than `pending_days` is recorded as `no_file` (a holiday).
+- A newer 404 stops the run without recording anything, because NSE may still publish it.
+- A 200 that isn't a zip (a block page) stops the run and is never stored.
+All of this is tested against a fake NSE server, and mutation checks confirmed the tests catch each rule being removed.
+Alternative considered: NSE's holiday-list API. Rejected for now: it's one more unofficial endpoint, and it doesn't list special sessions in advance anyway.
+Would flip if: a weekday session is ever missed (impossible with the current loop), or the previous-close check fires falsely on real data, e.g. a market-wide price-band change.
+
+## [2026-11-28] Store every row in series EQ/BE/BZ and classify instruments by ISIN; the stock universe filters later
+Why: the "EQ" series isn't only company shares. A real 26 Nov 2026 file had 366 ETF and mutual-fund units (INF…), rights entitlements (INE…20…, e.g. SEPC-RE2) and partly paid shares (IN9…) among 2,782 EQ rows. Securities get a `kind`, which is equity only for INE…01…, and Phase 4's universe will select by kind. Raw rows are all kept, because ETFs are useful later as benchmarks.
+- Migration 0002 also relaxes the overlap trigger for company names: two different instruments can share a name, e.g. fully and partly paid shares. Names keep the "one name per security at a time" rule.
+Alternative considered: filtering to company shares at ingest. Rejected: information dropped at ingest can't be recovered without re-reading every file, and the ETF prices will be wanted.
+Would flip if: storage or query speed suffers (no sign at about 2,200 rows a day).

@@ -45,14 +45,14 @@ Numbers marked *illustrative* are made up to show the arithmetic. Any number abo
 |---|---|---|
 | 08 | [Factors and how a score is built](Lesson08-factors-scoring.md) | Value, quality, momentum, low volatility; z-scores; the index you must beat |
 | 12 | [Why backtests lie](Lesson12-why-backtests-lie.md) | Survivorship and look-ahead, and why stockUp's data is built the way it is |
+| 13 | [Prices, splits, bonuses, dividends, total return](Lesson13-prices-splits-total-return.md) | The daily price file, series EQ/BE/BZ, why raw prices "crash" on a bonus, why the benchmark is TRI |
 
-Suggested reading order: 01 → 02 → 03 → 04 → 05 → 06 → 07 → 09 → 10 → 11 → 08 → 12.
+Suggested reading order: 01 → 02 → 03 → 04 → 05 → 06 → 07 → 09 → 10 → 11 → 08 → 12 → 13.
 
 ## Coming, each written before the code that needs it
 
 | # | Lesson | Arrives with |
 |---|---|---|
-| 13 | Prices, splits, bonuses, dividends, and total return | Phases 1–2 |
 | 14 | Indices and benchmarks: why TRI, and what a factor index is | Phase 2 |
 | 15 | Promoters, pledging, insider trades, auditor exits | Phase 5 |
 | 16 | Accounting red flags: Piotroski, Beneish, Altman, cash vs profit | Phase 6 |
