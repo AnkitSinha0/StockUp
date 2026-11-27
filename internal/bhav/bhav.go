@@ -4,7 +4,9 @@
 //   - legacy, up to 5 Jul 2024: cmDDMONYYYYbhav.csv inside a zip. Columns SYMBOL,
 //     SERIES, OPEN, HIGH, LOW, CLOSE, LAST, PREVCLOSE, TOTTRDQTY, TOTTRDVAL,
 //     TIMESTAMP, then TOTALTRADES and ISIN from about 2011. Every line ends with a
-//     trailing comma. Dates look like 3-JAN-2005.
+//     trailing comma. Dates look like 3-JAN-2005. Some days NSE rebuilt later
+//     (e.g. 2020-07-13) differ: CSV inside a same-named folder, no trailing comma,
+//     dates like 13-Jul-20, and a zip time weeks after the trading day.
 //   - UDiFF, from 8 Jul 2024 (and also published for 5 Jul 2024):
 //     BhavCopy_NSE_CM_0_0_0_YYYYMMDD_F_0000.csv inside a zip, 34 columns with ISO dates,
 //     ISIN and the company name.
@@ -20,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"path"
 	"strconv"
 	"strings"
 	"time"
@@ -110,11 +113,20 @@ func Parse(body []byte, d pit.Date, f Format) (*File, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open zip: %w", err)
 	}
-	if len(zr.File) != 1 {
-		return nil, fmt.Errorf("zip has %d files, want exactly 1", len(zr.File))
+	// Some files NSE rebuilt later put the CSV inside a folder of the same name
+	// (2020-07-13: "cm13JUL2020bhav.csv/cm13JUL2020bhav.csv"). Folder entries are
+	// skipped and only the file's own name has to match.
+	var files []*zip.File
+	for _, zf := range zr.File {
+		if !zf.FileInfo().IsDir() {
+			files = append(files, zf)
+		}
 	}
-	entry := zr.File[0]
-	if want := entryName(d, f); !strings.EqualFold(entry.Name, want) {
+	if len(files) != 1 {
+		return nil, fmt.Errorf("zip has %d files, want exactly 1", len(files))
+	}
+	entry := files[0]
+	if want := entryName(d, f); !strings.EqualFold(path.Base(entry.Name), want) {
 		return nil, fmt.Errorf("zip contains %q, want %q (wrong day or format?)", entry.Name, want)
 	}
 	rc, err := entry.Open()
@@ -208,7 +220,11 @@ var udiffRequired = []string{"TradDt", "Sgmt", "ISIN", "TckrSymb", "SctySrs", "F
 
 func parseLegacy(data []byte, out *File) error {
 	return parseCSV(data, legacyRequired, func(c columns, rec []string, line int) (Row, error) {
+		// Usually 13-JUL-2020; rebuilt files write 13-Jul-20 (month names match in any case).
 		day, err := time.Parse("2-Jan-2006", c.get(rec, "TIMESTAMP"))
+		if err != nil {
+			day, err = time.Parse("2-Jan-06", c.get(rec, "TIMESTAMP"))
+		}
 		if err != nil {
 			return Row{}, fmt.Errorf("TIMESTAMP %q is not a date", c.get(rec, "TIMESTAMP"))
 		}

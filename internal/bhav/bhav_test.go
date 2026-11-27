@@ -123,6 +123,26 @@ func TestDOSZipTimeIsIndiaTime(t *testing.T) {
 	}
 }
 
+// The 2020-07-13 shape: NSE rebuilt the file a month later. The CSV sits inside a
+// same-named folder, lines have no trailing comma, dates are 13-Jul-20.
+const legacyRebuilt = "SYMBOL,SERIES,OPEN,HIGH,LOW,CLOSE,LAST,PREVCLOSE,TOTTRDQTY,TOTTRDVAL,TIMESTAMP,TOTALTRADES,ISIN\n" +
+	"ALPHA,EQ,32.85,33.85,31.85,33.45,33.85,32.3,187303,6187285.7,13-Jul-20,1382,INE467B01029\n"
+
+func TestLegacyRebuiltFileInFolder(t *testing.T) {
+	d := pit.MustDate("2020-07-13")
+	f, err := Parse(zipOf(t, "cm13JUL2020bhav.csv/cm13JUL2020bhav.csv", legacyRebuilt, time.Date(2020, 8, 12, 13, 2, 0, 0, time.UTC), true), d, Legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(f.Rows) != 1 || len(f.Bad) != 0 || f.Rows[0].Close != 33.45 || *f.Rows[0].Trades != 1382 {
+		t.Fatalf("rows=%+v bad=%v", f.Rows, f.Bad)
+	}
+	// The folder is allowed; another day's file inside it is not.
+	if _, err := Parse(zipOf(t, "cm13JUL2020bhav.csv/cm14JUL2020bhav.csv", legacyRebuilt, time.Now(), false), d, Legacy); err == nil {
+		t.Error("wrong file inside the folder accepted")
+	}
+}
+
 func TestUDiFF(t *testing.T) {
 	d := pit.MustDate("2026-11-26")
 	f, err := Parse(zipOf(t, "BhavCopy_NSE_CM_0_0_0_20261126_F_0000.csv", udiff2026, time.Date(2026, 11, 26, 16, 30, 51, 0, pit.IST), false), d, UDiFF)
