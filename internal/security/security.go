@@ -173,6 +173,84 @@ func Resolve(ctx context.Context, db DB, kind Kind, value string, on pit.Date) (
 	}
 }
 
+// Current returns the label of this kind a security carries on a date, if any.
+func Current(ctx context.Context, db DB, sec ID, kind Kind, on pit.Date) (string, bool, error) {
+	rows, err := db.QueryContext(ctx, `SELECT value FROM security_identifiers
+		WHERE security_id = ? AND kind = ? AND valid_from <= ? AND (valid_to IS NULL OR valid_to > ?)`,
+		int64(sec), string(kind), on.String(), on.String())
+	if err != nil {
+		return "", false, err
+	}
+	defer rows.Close()
+	var vals []string
+	for rows.Next() {
+		var v string
+		if err := rows.Scan(&v); err != nil {
+			return "", false, err
+		}
+		vals = append(vals, v)
+	}
+	if err := rows.Err(); err != nil {
+		return "", false, err
+	}
+	switch len(vals) {
+	case 0:
+		return "", false, nil
+	case 1:
+		return vals[0], true, nil
+	}
+	return "", false, fmt.Errorf("security %d has %d %s labels on %s: overlap rule broken", sec, len(vals), kind, on)
+}
+
+// SecurityKind is what kind of instrument a security is, read from its ISIN.
+type SecurityKind string
+
+const (
+	Equity      SecurityKind = "equity"      // INE…01…: company shares
+	Rights      SecurityKind = "rights"      // INE…20…: rights entitlements, traded briefly in series EQ
+	Fund        SecurityKind = "fund"        // INF…: ETFs and mutual-fund units (they trade in series EQ too)
+	PartlyPaid  SecurityKind = "partly_paid" // IN9…: partly paid-up shares
+	OtherKind   SecurityKind = "other"
+	UnknownKind SecurityKind = "unknown" // no ISIN seen yet (legacy files before ~2011)
+)
+
+// KindFromISIN classifies an Indian ISIN. Characters 3 and 8–9 matter: INE467B01029 is
+// issuer type E (a company), issuer 467B, security type 01 (equity shares), serial 02.
+// In real files (27 Nov 2026 survey) every share in series EQ/BE/BZ had type 01; type 20
+// appeared only on rights entitlements.
+func KindFromISIN(isin string) SecurityKind {
+	switch {
+	case strings.HasPrefix(isin, "INE") && len(isin) == 12 && isin[7:9] == "01":
+		return Equity
+	case strings.HasPrefix(isin, "INE") && len(isin) == 12 && isin[7:9] == "20":
+		return Rights
+	case strings.HasPrefix(isin, "INF"):
+		return Fund
+	case strings.HasPrefix(isin, "IN9"):
+		return PartlyPaid
+	case isin == "":
+		return UnknownKind
+	}
+	return OtherKind
+}
+
+// Issuer returns the issuer part of an Indian ISIN: country (IN), issuer type (E, F, 9)
+// and the 4-character issuer code, e.g. "INE467B" for TCS. A company keeps its issuer
+// code when a split gives its shares a new ISIN (INE467B01029 → INE467B01037), so the
+// same issuer under the same symbol means the same company.
+func Issuer(isin string) string {
+	if len(isin) < 7 {
+		return isin
+	}
+	return isin[:7]
+}
+
+// SetKind records what a security is.
+func SetKind(ctx context.Context, db DB, sec ID, k SecurityKind) error {
+	_, err := db.ExecContext(ctx, `UPDATE securities SET kind = ? WHERE security_id = ?`, string(k), int64(sec))
+	return err
+}
+
 // ValidateISIN checks the shape and the check digit of an ISIN, e.g. INE467B01029 (TCS).
 // The 12th character is a Luhn check digit over the first 11 with letters expanded to
 // numbers (A=10 … Z=35), so a single mistyped character is caught.

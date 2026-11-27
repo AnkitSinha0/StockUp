@@ -15,12 +15,24 @@ paths:
 fetch:
   min_gap_seconds: 3
   user_agent: "test-agent"
+  referer: "https://example.test/"
+  max_retries: 3
+  timeout_seconds: 30
+  legacy_bhavcopy_url: "https://example.test/{YYYY}/{MON}/cm{DD}{MON}{YYYY}bhav.csv.zip"
+  udiff_bhavcopy_url: "https://example.test/BhavCopy_{YYYYMMDD}.csv.zip"
 market:
   open_time: "09:15"
   close_time: "15:30"
 disclosure_deadlines:
   quarterly_days: 45
   annual_days: 60
+prices:
+  start_date: "2005-01-03"
+  udiff_from: "2024-07-08"
+  series: [EQ, BE, BZ]
+  publish_after: "19:30"
+  pending_days: 3
+  missed_session_share: 0.5
 `
 
 func load(t *testing.T, body string) (*Config, error) {
@@ -65,6 +77,11 @@ func TestBadConfigsAreRejected(t *testing.T) {
 		{"open after close", `open_time: "09:15"`, `open_time: "16:00"`, "before close_time"},
 		{"deadline zero", "quarterly_days: 45", "quarterly_days: 0", "outside 1..366"},
 		{"second document", "annual_days: 60\n", "annual_days: 60\n---\nx: 1\n", "more than one YAML document"},
+		{"share as percent", "missed_session_share: 0.5", "missed_session_share: 50", "a share, not a percent"},
+		{"url without placeholder", "BhavCopy_{YYYYMMDD}", "BhavCopy_today", "missing placeholder {YYYYMMDD}"},
+		{"plain http", `udiff_bhavcopy_url: "https://`, `udiff_bhavcopy_url: "http://`, "must start with https://"},
+		{"udiff before start", `udiff_from: "2024-07-08"`, `udiff_from: "2001-01-01"`, "udiff_from is before start_date"},
+		{"repeated series", "series: [EQ, BE, BZ]", "series: [EQ, BE, EQ]", "repeated"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -103,6 +120,7 @@ func TestRulesHashStability(t *testing.T) {
 		"keys reordered": strings.Replace(good, "  quarterly_days: 45\n  annual_days: 60\n", "  annual_days: 60\n  quarterly_days: 45\n", 1),
 		"paths moved":    strings.Replace(good, "data_dir: ../data", "data_dir: D:/elsewhere", 1),
 		"fetch changed":  strings.Replace(good, "min_gap_seconds: 3", "min_gap_seconds: 10", 1),
+		"series order":   strings.Replace(good, "series: [EQ, BE, BZ]", "series: [BZ, EQ, BE]", 1),
 	}
 	for name, body := range same {
 		c, err := load(t, body)
@@ -117,6 +135,7 @@ func TestRulesHashStability(t *testing.T) {
 	differ := map[string]string{
 		"deadline changed":  strings.Replace(good, "quarterly_days: 45", "quarterly_days: 46", 1),
 		"open time changed": strings.Replace(good, `open_time: "09:15"`, `open_time: "09:00"`, 1),
+		"series dropped":    strings.Replace(good, "series: [EQ, BE, BZ]", "series: [EQ]", 1),
 	}
 	for name, body := range differ {
 		c, err := load(t, body)

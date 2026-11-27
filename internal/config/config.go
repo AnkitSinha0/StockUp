@@ -15,9 +15,11 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
+	"github.com/AnkitSinha0/stockup/internal/pit"
 	"gopkg.in/yaml.v3"
 )
 
@@ -31,7 +33,18 @@ type Config struct {
 	Fetch      Fetch
 	Market     Market
 	Disclosure Disclosure
+	Prices     Prices
 	File       string // absolute path of the file this was loaded from
+}
+
+// Prices controls the daily price files (NSE bhavcopies).
+type Prices struct {
+	StartDate          pit.Date // first trading day to download
+	UDiFFFrom          pit.Date // first day read in the new UDiFF format; earlier days use the legacy file
+	Series             []string `json:"series"` // trading series kept (EQ, BE, BZ); decision-relevant, so hashed
+	PublishAfterMinute int      // today's file is requested only after this IST minute of the day
+	PendingDays        int      // a missing file newer than this is "not published yet", not a holiday
+	MissedSessionShare float64  // share of stocks whose previous close disagrees before a skipped weekend is fetched
 }
 
 // Paths: where data lives. Operational, not part of the rules hash.
@@ -45,8 +58,13 @@ func (p Paths) RawDir() string { return filepath.Join(p.DataDir, "raw") }
 
 // Fetch: how we talk to exchange websites. Operational, not part of the rules hash.
 type Fetch struct {
-	MinGap    time.Duration
-	UserAgent string
+	MinGap        time.Duration
+	UserAgent     string
+	Referer       string
+	MaxRetries    int
+	Timeout       time.Duration
+	LegacyBhavURL string // template with {DD} {MON} {YYYY}
+	UDiFFBhavURL  string // template with {YYYYMMDD}
 }
 
 // Market holds NSE trading hours as minutes after midnight, India time.
@@ -67,14 +85,28 @@ type fileConfig struct {
 	Fetch      *fileFetch      `yaml:"fetch"`
 	Market     *fileMarket     `yaml:"market"`
 	Disclosure *fileDisclosure `yaml:"disclosure_deadlines"`
+	Prices     *filePrices     `yaml:"prices"`
+}
+type filePrices struct {
+	StartDate          *string  `yaml:"start_date"`
+	UDiFFFrom          *string  `yaml:"udiff_from"`
+	Series             []string `yaml:"series"`
+	PublishAfter       *string  `yaml:"publish_after"`
+	PendingDays        *int     `yaml:"pending_days"`
+	MissedSessionShare *float64 `yaml:"missed_session_share"`
 }
 type filePaths struct {
 	DataDir *string `yaml:"data_dir"`
 	DBFile  *string `yaml:"db_file"`
 }
 type fileFetch struct {
-	MinGapSeconds *int    `yaml:"min_gap_seconds"`
-	UserAgent     *string `yaml:"user_agent"`
+	MinGapSeconds  *int    `yaml:"min_gap_seconds"`
+	UserAgent      *string `yaml:"user_agent"`
+	Referer        *string `yaml:"referer"`
+	MaxRetries     *int    `yaml:"max_retries"`
+	TimeoutSeconds *int    `yaml:"timeout_seconds"`
+	LegacyBhavURL  *string `yaml:"legacy_bhavcopy_url"`
+	UDiFFBhavURL   *string `yaml:"udiff_bhavcopy_url"`
 }
 type fileMarket struct {
 	OpenTime  *string `yaml:"open_time"`
@@ -143,6 +175,59 @@ func parse(raw []byte, abs string) (*Config, error) {
 		} else {
 			c.Fetch.UserAgent = *f.Fetch.UserAgent
 		}
+		c.Fetch.Referer = text(f.Fetch.Referer, "fetch.referer", bad)
+		switch {
+		case f.Fetch.MaxRetries == nil:
+			bad("fetch.max_retries: missing")
+		case *f.Fetch.MaxRetries < 0 || *f.Fetch.MaxRetries > 5:
+			bad("fetch.max_retries: %d is outside 0..5", *f.Fetch.MaxRetries)
+		default:
+			c.Fetch.MaxRetries = *f.Fetch.MaxRetries
+		}
+		switch {
+		case f.Fetch.TimeoutSeconds == nil:
+			bad("fetch.timeout_seconds: missing")
+		case *f.Fetch.TimeoutSeconds < 5 || *f.Fetch.TimeoutSeconds > 300:
+			bad("fetch.timeout_seconds: %d is outside 5..300", *f.Fetch.TimeoutSeconds)
+		default:
+			c.Fetch.Timeout = time.Duration(*f.Fetch.TimeoutSeconds) * time.Second
+		}
+		c.Fetch.LegacyBhavURL = urlTemplate(f.Fetch.LegacyBhavURL, "fetch.legacy_bhavcopy_url", []string{"{DD}", "{MON}", "{YYYY}"}, bad)
+		c.Fetch.UDiFFBhavURL = urlTemplate(f.Fetch.UDiFFBhavURL, "fetch.udiff_bhavcopy_url", []string{"{YYYYMMDD}"}, bad)
+	}
+
+	// prices
+	if f.Prices == nil {
+		bad("prices: section missing")
+	} else {
+		c.Prices.StartDate = date(f.Prices.StartDate, "prices.start_date", bad)
+		c.Prices.UDiFFFrom = date(f.Prices.UDiFFFrom, "prices.udiff_from", bad)
+		if !c.Prices.StartDate.IsZero() && !c.Prices.UDiFFFrom.IsZero() && c.Prices.UDiFFFrom.Before(c.Prices.StartDate) {
+			bad("prices: udiff_from is before start_date")
+		}
+		if len(f.Prices.Series) == 0 {
+			bad("prices.series: missing or empty")
+		}
+		seen := map[string]bool{}
+		for _, s := range f.Prices.Series {
+			u := strings.ToUpper(strings.TrimSpace(s))
+			if len(u) != 2 || seen[u] {
+				bad("prices.series: %q is not a 2-letter series or is repeated", s)
+				continue
+			}
+			seen[u] = true
+			c.Prices.Series = append(c.Prices.Series, u)
+		}
+		c.Prices.PublishAfterMinute = clockMinute(f.Prices.PublishAfter, "prices.publish_after", bad)
+		c.Prices.PendingDays = days(f.Prices.PendingDays, "prices.pending_days", bad)
+		switch {
+		case f.Prices.MissedSessionShare == nil:
+			bad("prices.missed_session_share: missing")
+		case *f.Prices.MissedSessionShare <= 0 || *f.Prices.MissedSessionShare >= 1:
+			bad("prices.missed_session_share: %v must be between 0 and 1 (a share, not a percent)", *f.Prices.MissedSessionShare)
+		default:
+			c.Prices.MissedSessionShare = *f.Prices.MissedSessionShare
+		}
 	}
 
 	// market
@@ -196,6 +281,44 @@ func clockMinute(v *string, key string, bad func(string, ...any)) int {
 	return t.Hour()*60 + t.Minute()
 }
 
+func text(v *string, key string, bad func(string, ...any)) string {
+	if v == nil || strings.TrimSpace(*v) == "" {
+		bad("%s: missing or empty", key)
+		return ""
+	}
+	return *v
+}
+
+func date(v *string, key string, bad func(string, ...any)) pit.Date {
+	if v == nil {
+		bad("%s: missing", key)
+		return pit.Date{}
+	}
+	d, err := pit.ParseDate(*v)
+	if err != nil {
+		bad("%s: %v", key, err)
+		return pit.Date{}
+	}
+	return d
+}
+
+// urlTemplate requires an https URL containing every placeholder the code fills in.
+func urlTemplate(v *string, key string, placeholders []string, bad func(string, ...any)) string {
+	s := text(v, key, bad)
+	if s == "" {
+		return ""
+	}
+	if !strings.HasPrefix(s, "https://") {
+		bad("%s: must start with https://", key)
+	}
+	for _, p := range placeholders {
+		if !strings.Contains(s, p) {
+			bad("%s: missing placeholder %s", key, p)
+		}
+	}
+	return s
+}
+
 func days(v *int, key string, bad func(string, ...any)) int {
 	switch {
 	case v == nil:
@@ -214,17 +337,20 @@ type rulesView struct {
 	Version    int        `json:"rules_format"`
 	Market     Market     `json:"market"`
 	Disclosure Disclosure `json:"disclosure_deadlines"`
+	Series     []string   `json:"price_series"` // sorted: which series are kept decides which stocks exist
 }
 
 // rulesFormat changes when the rulesView layout changes, so old and new hashes can
-// never collide by accident.
-const rulesFormat = 1
+// never collide by accident. 2: added price_series (Phase 1).
+const rulesFormat = 2
 
 // RulesHash returns the sha256 of the canonical JSON form of the decision-relevant
-// settings, plus that canonical form. Comments, key order, paths and fetch settings do
-// not affect it: they are decoded away or excluded before hashing.
+// settings, plus that canonical form. Comments, key order, list order, paths and fetch
+// settings do not affect it: they are decoded away, sorted or excluded before hashing.
 func (c *Config) RulesHash() (hash string, canonical []byte) {
-	canonical, err := json.Marshal(rulesView{Version: rulesFormat, Market: c.Market, Disclosure: c.Disclosure})
+	series := append([]string(nil), c.Prices.Series...)
+	sort.Strings(series)
+	canonical, err := json.Marshal(rulesView{Version: rulesFormat, Market: c.Market, Disclosure: c.Disclosure, Series: series})
 	if err != nil {
 		// Only plain ints are marshalled; this cannot fail.
 		panic(fmt.Sprintf("marshal rules view: %v", err))

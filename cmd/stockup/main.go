@@ -22,9 +22,16 @@ Usage:
   stockup config check [-config path]   validate config, print the rules hash
   stockup migrate      [-config path]   create or upgrade the database
   stockup raw verify   [-config path]   re-hash every saved raw file, list orphans
-  stockup fetch        ...              (Phase 1)
+  stockup fetch prices [-to DATE] [-limit N]
+                                        download and store every missing daily price
+                                        file (NSE bhavcopy) up to DATE (default today);
+                                        safe to stop with Ctrl-C and run again
+  stockup prices status                 what's stored: days, securities, rows
+  stockup prices show SYMBOL [-on DATE] [-days N]
+                                        last N days of raw prices for a symbol
 
-The default config is config/config.yaml under the current folder.
+The default config is config/config.yaml under the current folder; every command takes
+-config path.
 `
 
 func main() {
@@ -40,7 +47,7 @@ func run(args []string) error {
 		return errors.New("no command")
 	}
 	cmd, rest := args[0], args[1:]
-	if (cmd == "config" || cmd == "raw") && len(rest) > 0 {
+	if (cmd == "config" || cmd == "raw" || cmd == "fetch" || cmd == "prices") && len(rest) > 0 {
 		cmd, rest = cmd+" "+rest[0], rest[1:]
 	}
 	switch cmd {
@@ -50,8 +57,12 @@ func run(args []string) error {
 		return migrate(rest)
 	case "raw verify":
 		return rawVerify(rest)
-	case "fetch":
-		return errors.New("fetch arrives in Phase 1 (NSE bhavcopy)")
+	case "fetch prices":
+		return fetchPrices(rest)
+	case "prices status":
+		return pricesStatus(rest)
+	case "prices show":
+		return pricesShow(rest)
 	case "help", "-h", "--help":
 		fmt.Print(usage)
 		return nil

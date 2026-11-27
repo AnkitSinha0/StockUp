@@ -62,6 +62,9 @@ func (d Date) Before(o Date) bool    { return d.t.Before(o.t) }
 func (d Date) Equal(o Date) bool     { return d.t.Equal(o.t) }
 func (d Date) Weekday() time.Weekday { return d.t.Weekday() }
 
+// DaysSince returns the number of calendar days from o to d (negative if d is earlier).
+func (d Date) DaysSince(o Date) int { return int(d.t.Sub(o.t).Hours() / 24) }
+
 // At returns the instant at the given minute after midnight, India time, on this date.
 func (d Date) At(minuteOfDay int) time.Time {
 	return time.Date(d.t.Year(), d.t.Month(), d.t.Day(), 0, minuteOfDay, 0, 0, IST)

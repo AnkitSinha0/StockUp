@@ -15,6 +15,12 @@ paths:
 fetch:
   min_gap_seconds: 3      # at least 3 s between requests (SPEC §2.5); lower values are rejected
   user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"
+  referer: "https://www.nseindia.com/"
+  max_retries: 3          # only for 429 / 5xx / network errors; a 403 is never retried
+  timeout_seconds: 30
+  # NSE daily price files. Legacy format up to 5 Jul 2024, UDiFF from 8 Jul 2024.
+  legacy_bhavcopy_url: "https://nsearchives.nseindia.com/content/historical/EQUITIES/{YYYY}/{MON}/cm{DD}{MON}{YYYY}bhav.csv.zip"
+  udiff_bhavcopy_url: "https://nsearchives.nseindia.com/content/cm/BhavCopy_NSE_CM_0_0_0_{YYYYMMDD}_F_0000.csv.zip"
 
 # NSE trading hours, in India time (IST, UTC+05:30, no daylight saving).
 # A rebalance "at the open" on day D may use facts published up to the open time on D.
@@ -28,3 +34,18 @@ market:
 disclosure_deadlines:
   quarterly_days: 45
   annual_days: 60
+
+# Daily price files (bhavcopies). See Market/Lesson13.
+prices:
+  start_date: "2005-01-03"       # first trading day of 2005; Nifty 500 TRI history starts in 2005
+  udiff_from: "2024-07-08"       # NSE's new file format; both formats exist for 5 Jul 2024 (cross-check)
+  # Trading series kept. EQ = normal shares, BE = trade-to-trade (surveillance),
+  # BZ = companies that broke listing rules. SME platforms (SM, ST), bonds and gold bonds
+  # are left out. Part of the rules hash: it decides which stocks exist at all.
+  series: [EQ, BE, BZ]
+  publish_after: "19:30"         # IST; today's file is requested only after this time
+  pending_days: 3                # a file missing for fewer days than this may still appear
+  # If more than this share of stocks have a "previous close" that doesn't match our last
+  # stored close, a trading session was missed (e.g. a Budget-day Saturday or Diwali
+  # muhurat session); the skipped weekend days in between are then fetched.
+  missed_session_share: 0.5

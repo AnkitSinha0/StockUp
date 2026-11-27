@@ -152,6 +152,32 @@ func (s *Store) byHash(ctx context.Context, source, key, hash string) (File, err
 	return f, nil
 }
 
+// Latest returns the newest stored version of (source, key) and its bytes, re-checked
+// against the recorded hash. ok is false if nothing is stored for that key.
+func (s *Store) Latest(ctx context.Context, source, key string) (f File, body []byte, ok bool, err error) {
+	var url sql.NullString
+	var fetched int64
+	err = s.DB.QueryRowContext(ctx, `SELECT id, version, url, rel_path, sha256, size_bytes, fetched_at
+		FROM raw_files WHERE source = ? AND logical_key = ? ORDER BY version DESC LIMIT 1`, source, key).
+		Scan(&f.ID, &f.Version, &url, &f.RelPath, &f.SHA256, &f.Size, &fetched)
+	if errors.Is(err, sql.ErrNoRows) {
+		return File{}, nil, false, nil
+	}
+	if err != nil {
+		return File{}, nil, false, err
+	}
+	f.Source, f.Key, f.URL, f.FetchedAt = source, key, url.String, time.Unix(fetched, 0).UTC()
+	body, err = os.ReadFile(filepath.Join(s.Dir, filepath.FromSlash(f.RelPath)))
+	if err != nil {
+		return File{}, nil, false, fmt.Errorf("raw file %s: %w", f.RelPath, err)
+	}
+	sum := sha256.Sum256(body)
+	if hex.EncodeToString(sum[:]) != f.SHA256 {
+		return File{}, nil, false, fmt.Errorf("raw file %s changed on disk since it was saved; run `stockup raw verify`", f.RelPath)
+	}
+	return f, body, true, nil
+}
+
 // Problem is one integrity failure found by Verify.
 type Problem struct {
 	RelPath string
