@@ -65,7 +65,7 @@ The only teaching docs are **stock-market lessons** in `Market/`. The user is ne
 4. The beginner mistake
 5. Three self-check questions with `<details>` answers
 
-The curriculum order is in `Market/README.md`. moatscan's lessons 01–11 are already taught; link to them instead of rewriting them.
+The curriculum order is in `Market/README.md`. Lessons 01–11 were moved over from moatscan and rewritten for stockUp on 2026-11-27, so stockUp's `Market/` folder stands on its own. When a design choice changes something a lesson says, update that lesson's "How stockUp uses this" section in the same change.
 
 `Market/GLOSSARY.md` is a short A–Z of every stock term the code or the lessons use, each in one or two plain lines with a link to its lesson. A term is added when it first appears.
 
