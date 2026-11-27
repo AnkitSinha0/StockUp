@@ -125,3 +125,11 @@ Why: the "EQ" series isn't only company shares. A real 26 Nov 2026 file had 366 
 - Migration 0002 also relaxes the overlap trigger for company names: two different instruments can share a name, e.g. fully and partly paid shares. Names keep the "one name per security at a time" rule.
 Alternative considered: filtering to company shares at ingest. Rejected: information dropped at ingest can't be recovered without re-reading every file, and the ETF prices will be wanted.
 Would flip if: storage or query speed suffers (no sign at about 2,200 rows a day).
+
+## [2026-11-28] Files NSE rebuilt later: accept their layout, distrust their zip time
+Why: the full backfill met files that NSE rebuilt after the fact. This is the "would flip if" case of the zip-time decision above, and the sanity window handled the time as planned:
+- 59 of 5,433 days have a zip time outside close..close+5 days and got the estimated publish time (end of the next day). They include 2024-08-05 → 2024-10-11, all rebuilt on 2024-10-22, and 2026-04-23, rebuilt on 2026-04-29.
+- Saturday special sessions (e.g. 2012-01-07) close early, so their file can be written before 15:30 and are also estimated. This is conservative and harmless.
+- One file, 2020-07-13, also has a new layout: the CSV inside a same-named folder, no trailing comma, and dates like `13-Jul-20`. The parser now matches the entry's base name (skipping folder entries) and accepts a two-digit year. `ParserVersion` stays 1, because every file accepted before produces the same rows.
+Alternative considered: hand-entering the real publish times for those days. Rejected: there's no official record of them, and "end of next day" can only make a backtest late, never early.
+Would flip if: Phase 7 shows the one-day delay on those 59 days matters (it shouldn't for a quarterly-rebalanced strategy).
