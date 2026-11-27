@@ -1,8 +1,8 @@
-# Lesson 01 — Why backtests lie: survivorship and look-ahead
+# Lesson 12: Why backtests lie: survivorship and look-ahead
 
-Arrives with Phase 0 and is needed before the time model and identity code. Basics already taught in moatscan are linked, not repeated: [how investors make money](../../moatscan/JIT/Market/Lesson01-how-investors-make-money.md), [losses hurt more](../../moatscan/JIT/Market/Lesson02-losses-hurt-more.md), [where filings come from](../../moatscan/JIT/Market/Lesson09-filings.md). **Not investment advice.**
+Builds on [Lesson 09 (filings)](Lesson09-filings.md) and [Lesson 10 (periods and corrections)](Lesson10-quarters-years.md). This is the idea behind stockUp's whole time model (Phase 0). **Not investment advice.**
 
-## 1. The idea in plain words
+## 1. The idea
 
 A **backtest** asks: "If I had followed these rules in the past, what would have happened?" It is only honest if, at every past date, the rules see **exactly what an investor could have seen that day**. No more and no less.
 

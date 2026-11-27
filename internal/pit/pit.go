@@ -7,7 +7,7 @@
 //   - ingested_at: when stockUp saved it (an instant).
 //
 // A backtest "as of T" may only read facts with available_at <= T. Reading anything
-// later is look-ahead bias: using news before it existed (Market/Lesson01).
+// later is look-ahead bias: using news before it existed (Market/Lesson12-why-backtests-lie.md).
 //
 // Storage rule: an instant is stored as INTEGER Unix seconds in UTC; a Date as TEXT
 // 'YYYY-MM-DD'. Integers compare correctly in SQL; text timestamps in mixed formats or
