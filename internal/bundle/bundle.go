@@ -30,6 +30,10 @@ import (
 // ErrNotZip means the body isn't a zip at all (usually a block or error page).
 var ErrNotZip = errors.New("not a zip file")
 
+// ErrWrongDay means the zip is a bundle, but not for the day asked. NSE's archive has
+// at least one: PR020118.zip (2 Jan 2018) holds 2 Jan 2019's files.
+var ErrWrongDay = errors.New("bundle is for another day")
+
 // Kind names a member file of the bundle.
 type Kind string
 
@@ -73,7 +77,7 @@ func Open(body []byte, d pit.Date) (*Bundle, error) {
 	}
 	for _, k := range required {
 		if b.members[k] == nil {
-			return nil, fmt.Errorf("bundle %s has no %s file for that day (wrong day?)", d, k)
+			return nil, fmt.Errorf("bundle %s has no %s file for that day: %w", d, k, ErrWrongDay)
 		}
 	}
 	return b, nil

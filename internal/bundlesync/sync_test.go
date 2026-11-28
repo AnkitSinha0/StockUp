@@ -164,6 +164,26 @@ func TestFollowsPriceCalendar(t *testing.T) {
 	}
 }
 
+// NSE's PR020118.zip holds 2 Jan 2019's files. The day gets no bundle, the file is
+// kept as evidence, and the run goes on.
+func TestWrongDayBundleIsRecordedAndSkipped(t *testing.T) {
+	w := newWorld(t, "2018-01-20 21:00", map[string]string{"2018-01-01": "ok", "2018-01-02": "ok", "2018-01-03": "ok"})
+	w.publish(t, "2018-01-01", "2018-01-03")
+	w.nse.files[bundlePath(pit.MustDate("2018-01-02"))] = bundleZip(t, pit.MustDate("2019-01-02"))
+	sum, err := w.s.Run(context.Background(), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum.Days != 2 || sum.WrongDay != 1 || w.status("2018-01-02") != "no_file" || w.status("2018-01-03") != "ok" {
+		t.Fatalf("summary %+v, status %q", sum, w.status("2018-01-02"))
+	}
+	var n int
+	w.s.DB.QueryRow(`SELECT count(*) FROM raw_files WHERE source = ? AND logical_key = '2018-01-02'`, Source).Scan(&n)
+	if n != 1 {
+		t.Errorf("wrong-day file kept %d times, want 1 (as evidence)", n)
+	}
+}
+
 func TestRecentGapWaits(t *testing.T) {
 	w := newWorld(t, "2010-01-05 21:00", map[string]string{"2010-01-04": "ok", "2010-01-05": "ok"})
 	w.publish(t, "2010-01-04")

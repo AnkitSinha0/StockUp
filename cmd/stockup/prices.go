@@ -132,8 +132,8 @@ func fetchBundles(args []string) error {
 	}
 	started := time.Now()
 	sum, err := s.Run(ctx, *limit)
-	fmt.Printf("\n%d bundle(s) stored (%d from the raw store), %d trading day(s) without one, %d request(s), %s\n",
-		sum.Days, sum.FromCache, sum.Missing, sum.Requests, time.Since(started).Round(time.Second))
+	fmt.Printf("\n%d bundle(s) stored (%d from the raw store), %d trading day(s) without one, %d holding another day's bundle, %d request(s), %s\n",
+		sum.Days, sum.FromCache, sum.Missing, sum.WrongDay, sum.Requests, time.Since(started).Round(time.Second))
 	if sum.StoppedFor != "" {
 		fmt.Println("stopped:", sum.StoppedFor)
 	}

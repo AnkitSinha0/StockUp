@@ -41,6 +41,7 @@ type Summary struct {
 	Days       int // bundles stored
 	FromCache  int // of those, already in the raw store
 	Missing    int // trading days NSE's archive has no bundle for
+	WrongDay   int // trading days whose archive file holds another day's bundle
 	Requests   int
 	StoppedFor string
 }
@@ -113,6 +114,13 @@ func (s *Syncer) day(ctx context.Context, d pit.Date, sum *Summary) (wait bool, 
 		}
 	}
 	b, err := bundle.Open(body, d)
+	if errors.Is(err, bundle.ErrWrongDay) {
+		// NSE's archive holds another day's bundle under this day's name. The file stays
+		// in the raw store as evidence; the day has no usable bundle.
+		sum.WrongDay++
+		s.log("%s  NSE's archive file for this day holds another day's bundle (%v); kept as evidence, day recorded without a bundle", d, err)
+		return false, s.mark(ctx, d, "no_file", 0)
+	}
 	if err != nil {
 		return false, fmt.Errorf("%s (%s): %w", d, stored.RelPath, err)
 	}
