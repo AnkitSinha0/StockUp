@@ -14,9 +14,12 @@
 //     - otherwise a different company has taken over the ticker: the old holder's
 //     symbol is closed the day after its last trade, and a new security is created.
 //  3. A new ISIN under a new symbol is a new security.
-//  4. A row without an ISIN (legacy files before ~2011) is matched by symbol only. A
-//     ticker reused before 2011 can't be detected from prices alone; Phase 2's NSE
-//     symbol-change list is the fix.
+//  4. A row without an ISIN (legacy files before ~2011) is matched by symbol only.
+//  5. A symbol nobody holds that NSE's symbol-change list says replaced an old symbol
+//     which just stopped trading is a rename of that security (see listedRename).
+//     This joins pre-2011 renames, which rules 1–4 would split into a "death" and a
+//     "birth". It also means the old symbol is closed, so a later reuse of it before
+//     2011 becomes a new security instead of continuing the old one.
 //
 // Days must be ingested in date order, because labels are opened and closed as of
 // each day. A corrected file for a day already ingested may only use existing
@@ -43,6 +46,41 @@ type Ingester struct {
 	DB     *sql.DB
 	Series map[string]bool // trading series to keep
 	Now    func() time.Time
+
+	// Renames is NSE's symbol-change list keyed by the NEW symbol (see LoadRenames).
+	// It joins a rename's two histories when the price files alone can't (rule 5).
+	Renames map[string][]Rename
+	// RenameWindowDays is how far apart (calendar days) the list's effective date, the
+	// old symbol's last trade and the new symbol's first trade may be.
+	RenameWindowDays int
+}
+
+// Rename is one row of NSE's symbol-change list.
+type Rename struct {
+	Old       string
+	Effective pit.Date
+}
+
+// LoadRenames reads the imported symbol-change list, keyed by new symbol.
+func LoadRenames(ctx context.Context, db *sql.DB) (map[string][]Rename, error) {
+	rows, err := db.QueryContext(ctx, `SELECT old_symbol, new_symbol, effective_date FROM symbol_changes`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	m := map[string][]Rename{}
+	for rows.Next() {
+		var old, nw, eff string
+		if err := rows.Scan(&old, &nw, &eff); err != nil {
+			return nil, err
+		}
+		d, err := pit.ParseDate(eff)
+		if err != nil {
+			return nil, err
+		}
+		m[nw] = append(m[nw], Rename{Old: old, Effective: d})
+	}
+	return m, rows.Err()
 }
 
 // Result says what one file did.
@@ -58,6 +96,7 @@ type Result struct {
 	ISINChanges   int // same company, new ISIN
 	Renames       int // same security, new symbol
 	TickerReuses  int // a new company under an old company's symbol
+	ListedRenames int // of Renames, those found through NSE's symbol-change list (rule 5)
 }
 
 // Ingest stores one parsed bhavcopy, in one transaction.
@@ -99,7 +138,8 @@ func (in *Ingester) Ingest(ctx context.Context, rawFileID int64, f *bhav.File, a
 			res.BadKept++
 		}
 	}
-	r := &resolver{ctx: ctx, tx: tx, date: f.Date, now: now, correction: res.Correction, res: &res, today: map[string]bool{}}
+	r := &resolver{ctx: ctx, tx: tx, date: f.Date, now: now, correction: res.Correction, res: &res,
+		today: map[string]bool{}, todaySymbols: map[string]bool{}, renames: in.Renames, window: in.RenameWindowDays}
 	var kept []bhav.Row
 	for _, row := range f.Rows {
 		if !in.Series[row.Series] {
@@ -107,6 +147,7 @@ func (in *Ingester) Ingest(ctx context.Context, rawFileID int64, f *bhav.File, a
 			continue
 		}
 		kept = append(kept, row)
+		r.todaySymbols[row.Symbol] = true
 		if row.ISIN != "" {
 			r.today[row.ISIN] = true
 		}
@@ -161,6 +202,11 @@ type resolver struct {
 	correction bool
 	res        *Result
 	today      map[string]bool // ISINs present in today's file
+	// todaySymbols: symbols present in today's kept rows; renames: NSE's list by new
+	// symbol; window: the rename window in days.
+	todaySymbols map[string]bool
+	renames      map[string][]Rename
+	window       int
 }
 
 var errNoCreate = errors.New("not in the security master, and a correction file may not create securities")
@@ -173,6 +219,9 @@ func (r *resolver) resolve(row bhav.Row) (security.ID, error) {
 		}
 		if !errors.Is(err, security.ErrNotFound) {
 			return 0, err
+		}
+		if id, ok, err := r.listedRename(row); err != nil || ok {
+			return id, err
 		}
 		return r.create(row)
 	}
@@ -231,8 +280,79 @@ func (r *resolver) resolve(row bhav.Row) (security.ID, error) {
 		return 0, err
 	}
 
+	// Rule 5 before rule 3: a listed rename of a security that just stopped trading.
+	if id, ok, err := r.listedRename(row); err != nil || ok {
+		return id, err
+	}
 	// Rule 3: new security.
 	return r.create(row)
+}
+
+// listedRename (rule 5) handles a symbol nobody holds today that NSE's symbol-change
+// list says replaced an old symbol. It is the same security when all of these hold:
+//   - the list's effective date is within the window of today;
+//   - the old symbol's security still holds it, isn't trading today, and last traded
+//     within the window;
+//   - if both sides have ISINs, they share the issuer code (so the list can never join
+//     two different companies).
+//
+// Before 2011 the price files have no ISIN, so this is the only way such a rename is
+// seen; afterwards rule 1 usually catches it first. A rename after a long suspension
+// (e.g. a company relisted after insolvency) falls outside the window and stays two
+// securities.
+func (r *resolver) listedRename(row bhav.Row) (security.ID, bool, error) {
+	if r.correction {
+		return 0, false, nil
+	}
+	for _, ch := range r.renames[row.Symbol] {
+		gap := r.date.DaysSince(ch.Effective)
+		if gap < -r.window || gap > r.window || r.todaySymbols[ch.Old] {
+			continue
+		}
+		old, err := security.Resolve(r.ctx, r.tx, security.NSESymbol, ch.Old, r.date)
+		if errors.Is(err, security.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return 0, false, err
+		}
+		var last sql.NullString
+		if err := r.tx.QueryRowContext(r.ctx, `SELECT MAX(trade_date) FROM prices_daily WHERE security_id = ?`, int64(old)).Scan(&last); err != nil {
+			return 0, false, err
+		}
+		if !last.Valid || r.date.DaysSince(pit.MustDate(last.String)) > r.window {
+			continue
+		}
+		cur, hasISIN, err := security.Current(r.ctx, r.tx, old, security.ISIN, r.date)
+		if err != nil {
+			return 0, false, err
+		}
+		if row.ISIN != "" && hasISIN && security.Issuer(cur) != security.Issuer(row.ISIN) {
+			continue
+		}
+		if err := r.ensureSymbol(old, row.Symbol); err != nil {
+			return 0, false, err
+		}
+		r.res.ListedRenames++
+		if row.ISIN != "" && cur != row.ISIN {
+			if hasISIN {
+				if err := security.CloseLabel(r.ctx, r.tx, old, security.ISIN, r.date); err != nil {
+					return 0, false, err
+				}
+				r.res.ISINChanges++
+			} else {
+				r.res.FirstISINs++
+				if err := security.SetKind(r.ctx, r.tx, old, security.KindFromISIN(row.ISIN)); err != nil {
+					return 0, false, err
+				}
+			}
+			if err := r.addLabel(old, security.ISIN, row.ISIN); err != nil {
+				return 0, false, err
+			}
+		}
+		return old, true, r.ensureName(old, row.Name)
+	}
+	return 0, false, nil
 }
 
 func (r *resolver) create(row bhav.Row) (security.ID, error) {

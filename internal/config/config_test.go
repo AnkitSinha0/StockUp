@@ -20,6 +20,8 @@ fetch:
   timeout_seconds: 30
   legacy_bhavcopy_url: "https://example.test/{YYYY}/{MON}/cm{DD}{MON}{YYYY}bhav.csv.zip"
   udiff_bhavcopy_url: "https://example.test/BhavCopy_{YYYYMMDD}.csv.zip"
+  pr_bundle_url: "https://example.test/PR{DD}{MM}{YY}.zip"
+  reference_list_url: "https://example.test/{NAME}"
 market:
   open_time: "09:15"
   close_time: "15:30"
@@ -33,6 +35,18 @@ prices:
   publish_after: "19:30"
   pending_days: 3
   missed_session_share: 0.5
+  rename_window_days: 7
+pr_bundle:
+  start_date: "2010-01-04"
+returns:
+  check_tolerance: 0.25
+  min_checkable_factor: 1.1
+  gap_days: 30
+  jump_ratio: 1.5
+  max_dividend_share: 0.5
+indices:
+  aliases:
+    nifty50: ["S&P CNX Nifty", "Nifty 50"]
 `
 
 func load(t *testing.T, body string) (*Config, error) {

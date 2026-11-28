@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/AnkitSinha0/stockup/internal/actions"
+	"github.com/AnkitSinha0/stockup/internal/bundlesync"
 	"github.com/AnkitSinha0/stockup/internal/config"
 	"github.com/AnkitSinha0/stockup/internal/fetch"
 	"github.com/AnkitSinha0/stockup/internal/pit"
@@ -80,12 +82,19 @@ func fetchPrices(args []string) error {
 	for _, s := range c.Prices.Series {
 		series[s] = true
 	}
+	renames, err := prices.LoadRenames(ctx, db)
+	if err != nil {
+		return err
+	}
+	if len(renames) == 0 {
+		fmt.Println("note: NSE's symbol-change list isn't imported (stockup fetch lists); pre-2011 renames won't be joined")
+	}
 	s := &pricesync.Syncer{
 		Cfg: c, DB: db,
 		Client: &fetch.Client{HTTP: &http.Client{Timeout: c.Fetch.Timeout}, UserAgent: c.Fetch.UserAgent,
 			Referer: c.Fetch.Referer, MinGap: c.Fetch.MinGap, MaxRetries: c.Fetch.MaxRetries},
 		Raw: &raw.Store{Dir: c.Paths.RawDir(), DB: db},
-		Ing: &prices.Ingester{DB: db, Series: series},
+		Ing: &prices.Ingester{DB: db, Series: series, Renames: renames, RenameWindowDays: c.Prices.RenameWindowDays},
 		Log: func(format string, a ...any) { fmt.Printf(format+"\n", a...) },
 	}
 	started := time.Now()
@@ -95,6 +104,69 @@ func fetchPrices(args []string) error {
 	if sum.StoppedFor != "" {
 		fmt.Println("stopped:", sum.StoppedFor)
 	}
+	return err
+}
+
+func fetchBundles(args []string) error {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	fs := flag.NewFlagSet("fetch bundles", flag.ContinueOnError)
+	limit := fs.Int("limit", 0, "download at most N files this run (0 = no limit)")
+	c, db, err := openDB(ctx, fs, args)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	// Same lock as fetch prices: one process talking to NSE at a time.
+	lock, err := acquireLock(c.Paths.DataDir, "fetch")
+	if err != nil {
+		return err
+	}
+	defer lock.release()
+	s := &bundlesync.Syncer{
+		Cfg: c, DB: db,
+		Client: &fetch.Client{HTTP: &http.Client{Timeout: c.Fetch.Timeout}, UserAgent: c.Fetch.UserAgent,
+			Referer: c.Fetch.Referer, MinGap: c.Fetch.MinGap, MaxRetries: c.Fetch.MaxRetries},
+		Raw: &raw.Store{Dir: c.Paths.RawDir(), DB: db},
+		Log: func(format string, a ...any) { fmt.Printf(format+"\n", a...) },
+	}
+	started := time.Now()
+	sum, err := s.Run(ctx, *limit)
+	fmt.Printf("\n%d bundle(s) stored (%d from the raw store), %d trading day(s) without one, %d request(s), %s\n",
+		sum.Days, sum.FromCache, sum.Missing, sum.Requests, time.Since(started).Round(time.Second))
+	if sum.StoppedFor != "" {
+		fmt.Println("stopped:", sum.StoppedFor)
+	}
+	if err != nil {
+		return err
+	}
+	return ingestBundles(ctx, c, db)
+}
+
+// bundlesIngest reads downloaded bundles from the raw store into the database (no
+// downloads).
+func bundlesIngest(args []string) error {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	c, db, err := openDB(ctx, flag.NewFlagSet("bundles ingest", flag.ContinueOnError), args)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	return ingestBundles(ctx, c, db)
+}
+
+func ingestBundles(ctx context.Context, c *config.Config, db *sql.DB) error {
+	series := map[string]bool{}
+	for _, s := range c.Prices.Series {
+		series[s] = true
+	}
+	in := &actions.Ingester{DB: db, Series: series, CloseMinute: c.Market.CloseMinute}
+	started := time.Now()
+	sum, err := in.IngestPending(ctx, &raw.Store{Dir: c.Paths.RawDir(), DB: db},
+		func(format string, a ...any) { fmt.Printf(format+"\n", a...) })
+	fmt.Printf("ingested %d bundle(s): %d new notice(s) (%d not matched to a stock, %d with unparsed text), %d index row(s), %d ex-date flag(s), %d bad row(s), %d estimated publish time(s), %s\n",
+		sum.Bundles, sum.NewNotices, sum.Unresolved, sum.Unparsed, sum.IndexRows, sum.Flags, sum.Bad, sum.Estimated, time.Since(started).Round(time.Second))
 	return err
 }
 

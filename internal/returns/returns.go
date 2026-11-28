@@ -1,0 +1,497 @@
+// Package returns turns raw prices plus corporate actions into what a holder really
+// earned each day (Market/Lesson13):
+//
+//	total return = (close × share factor + dividend) ÷ previous close − 1
+//
+// where share factor is how the number of shares held changed on an ex-date (2 after a
+// 1:1 bonus) and the dividend is cash per share held before it.
+//
+// Build has two steps, both rebuilt from scratch on every run:
+//
+//  1. adjustments: one row per security and ex-date, from the corporate-action notices.
+//     If NSE reworded a notice, the most recent wording of each kind of action wins.
+//     A share-count action is checked against the price: on a 1:1 bonus the stock
+//     must open near half its previous close. If it moved as if nothing happened, the
+//     action is marked "mismatch" and not applied. A dividend larger than half the
+//     price is treated as unknown (usually a percentage typed as rupees).
+//  2. returns_daily: one row per security per trading day after its first, with flags
+//     for what couldn't be handled (unknown dividend, rights or scheme, long gap, a big
+//     move nothing explains).
+package returns
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"math"
+	"sort"
+	"strings"
+
+	"github.com/AnkitSinha0/stockup/internal/pit"
+)
+
+// Flag bits on returns_daily.flags.
+const (
+	FlagDividendUnknown = 1 << iota // a dividend of unknown amount went ex in this period
+	FlagUnadjusted                  // rights, scheme, or a share-count action that failed its price check
+	FlagGap                         // the stock hadn't traded for more than Rules.GapDays
+	FlagJump                        // a big move that no applied action explains
+)
+
+// Rules are the thresholds (config returns:).
+type Rules struct {
+	CheckTolerance     float64 // confirmed if open ÷ prev close is within this (e.g. 0.25 = ±25%) of what the action implies
+	MinCheckableFactor float64 // share factors closer to 1 than this (e.g. 1.1) can't be told from a normal day
+	GapDays            int     // calendar days without trading before a return is flagged
+	JumpRatio          float64 // a day's (1 + return) above this or below its inverse, unexplained, is flagged
+	MaxDividendShare   float64 // a dividend above this share of the previous close is treated as unknown
+}
+
+// Summary of a build.
+type Summary struct {
+	Securities, Returns                 int
+	Adjustments, ShareFactor, Dividends int
+	DividendUnknown, DividendTooBig     int
+	Confirmed, ExchangeFlag, Mismatch   int
+	Ambiguous, NoPrice, Unadjusted      int
+	Superseded                          int // actions dropped because NSE moved their ex-date
+	Gaps, Jumps                         int
+}
+
+type priceRow struct {
+	date        string
+	open, close float64
+}
+
+type action struct {
+	exDate, kind            string
+	amount                  sql.NullInt64
+	newShares, heldShares   sql.NullInt64
+	fromFV, toFV            sql.NullInt64
+	firstSeen               string
+	noticeLastSeen          string
+	noticeAvailable, notice int64
+}
+
+type adjustment struct {
+	exDate          string
+	shareFactor     float64
+	dividend        sql.NullInt64
+	dividendUnknown bool
+	unadjusted      []string
+	status          string
+	observed        sql.NullFloat64
+	applied         bool
+	availableAt     int64
+}
+
+// Build rebuilds adjustments and returns_daily in one transaction.
+func Build(ctx context.Context, db *sql.DB, r Rules, log func(string, ...any)) (Summary, error) {
+	var sum Summary
+	acts, err := loadActions(ctx, db)
+	if err != nil {
+		return sum, err
+	}
+	flags, err := loadFlags(ctx, db)
+	if err != nil {
+		return sum, err
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return sum, err
+	}
+	defer tx.Rollback()
+	for _, t := range []string{"returns_daily", "adjustments"} {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM "+t); err != nil {
+			return sum, err
+		}
+	}
+	insAdj, err := tx.PrepareContext(ctx, `INSERT INTO adjustments(security_id, ex_date, share_factor, dividend_paise, dividend_unknown,
+		unadjusted, source, check_status, observed_ratio, applied, available_at) VALUES (?, ?, ?, ?, ?, ?, 'notice', ?, ?, ?, ?)`)
+	if err != nil {
+		return sum, err
+	}
+	defer insAdj.Close()
+	insRet := &batch{ctx: ctx, tx: tx, head: `INSERT INTO returns_daily(security_id, trade_date, prev_date, price_return, total_return, flags) VALUES `, cols: 6}
+
+	// Prices stream in security order; each security is handled when its rows end, so
+	// only one security's history is in memory at a time.
+	process := func(id int64, prices []priceRow) error {
+		adjs := adjustmentsFor(prices, acts[id], flags[id], r, &sum)
+		for _, a := range adjs {
+			var unadj any
+			if len(a.unadjusted) > 0 {
+				unadj = strings.Join(a.unadjusted, ",")
+			}
+			var div any
+			if a.dividend.Valid {
+				div = a.dividend.Int64
+			}
+			var obs any
+			if a.observed.Valid {
+				obs = a.observed.Float64
+			}
+			if _, err := insAdj.ExecContext(ctx, id, a.exDate, a.shareFactor, div, b2i(a.dividendUnknown), unadj, a.status, obs, b2i(a.applied), a.availableAt); err != nil {
+				return fmt.Errorf("security %d ex %s: %w", id, a.exDate, err)
+			}
+		}
+		if err := writeReturns(ctx, insRet, id, prices, adjs, r, &sum); err != nil {
+			return err
+		}
+		sum.Securities++
+		return nil
+	}
+
+	rows, err := tx.QueryContext(ctx, `SELECT security_id, trade_date, open, close FROM prices_daily ORDER BY security_id, trade_date, raw_file_id`)
+	if err != nil {
+		return sum, err
+	}
+	defer rows.Close()
+	var (
+		cur    int64 = -1
+		series []priceRow
+	)
+	for rows.Next() {
+		var id int64
+		var p priceRow
+		if err := rows.Scan(&id, &p.date, &p.open, &p.close); err != nil {
+			return sum, err
+		}
+		if id != cur {
+			if cur >= 0 {
+				if err := process(cur, series); err != nil {
+					return sum, err
+				}
+			}
+			cur, series = id, series[:0]
+		}
+		// A corrected file for a day adds a second row; the later raw file wins.
+		if n := len(series); n > 0 && series[n-1].date == p.date {
+			series[n-1] = p
+			continue
+		}
+		series = append(series, p)
+	}
+	if err := rows.Err(); err != nil {
+		return sum, err
+	}
+	if cur >= 0 {
+		if err := process(cur, series); err != nil {
+			return sum, err
+		}
+	}
+	rows.Close()
+	if err := insRet.flush(); err != nil {
+		return sum, err
+	}
+	if log != nil {
+		log("%d securities, %d daily returns", sum.Securities, sum.Returns)
+	}
+	if err := tx.Commit(); err != nil {
+		return sum, err
+	}
+	return sum, nil
+}
+
+// superseded drops actions whose ex-date NSE moved: a later notice for the same kind of
+// action, first listed after this one stopped being listed, names a different ex-date
+// within RescheduleDays (MURLIIND 2010: split notice for 11 Mar, replaced by one for
+// 18 Mar, the day the price really fell to a fifth).
+func superseded(acts []action, sum *Summary) []action {
+	var out []action
+	for _, a := range acts {
+		gone := false
+		if a.noticeLastSeen < a.exDate {
+			for _, b := range acts {
+				if b.kind == a.kind && b.exDate != a.exDate && b.firstSeen > a.noticeLastSeen &&
+					abs(pit.MustDate(b.exDate).DaysSince(pit.MustDate(a.exDate))) <= rescheduleDays {
+					gone = true
+					break
+				}
+			}
+		}
+		if gone {
+			sum.Superseded++
+			continue
+		}
+		out = append(out, a)
+	}
+	return out
+}
+
+// rescheduleDays: how far a replacement notice's ex-date may be from the original.
+const rescheduleDays = 60
+
+func abs(n int) int {
+	if n < 0 {
+		return -n
+	}
+	return n
+}
+
+// adjustmentsFor merges a security's actions per ex-date and checks them against prices
+// and NSE's ex-date flags (flags: trade date → flag such as "XB").
+func adjustmentsFor(prices []priceRow, acts []action, flags map[string]string, r Rules, sum *Summary) []adjustment {
+	byDate := map[string][]action{}
+	for _, a := range superseded(acts, sum) {
+		byDate[a.exDate] = append(byDate[a.exDate], a)
+	}
+	dates := make([]string, 0, len(byDate))
+	for d := range byDate {
+		dates = append(dates, d)
+	}
+	sort.Strings(dates)
+	var out []adjustment
+	for _, d := range dates {
+		// Per kind, keep the actions of the most recently seen notice that has that kind.
+		latest := map[string]action{}
+		for _, a := range byDate[d] {
+			if l, ok := latest[a.kind]; !ok || a.noticeLastSeen > l.noticeLastSeen || (a.noticeLastSeen == l.noticeLastSeen && a.notice > l.notice) {
+				latest[a.kind] = a
+			}
+		}
+		adj := adjustment{exDate: d, shareFactor: 1}
+		var chosen []action
+		for _, a := range byDate[d] {
+			if l := latest[a.kind]; l.notice == a.notice {
+				chosen = append(chosen, a)
+			}
+		}
+		for _, a := range chosen {
+			if a.noticeAvailable > adj.availableAt {
+				adj.availableAt = a.noticeAvailable
+			}
+			switch a.kind {
+			case "bonus":
+				adj.shareFactor *= float64(a.heldShares.Int64+a.newShares.Int64) / float64(a.heldShares.Int64)
+			case "split", "consolidation":
+				adj.shareFactor *= float64(a.fromFV.Int64) / float64(a.toFV.Int64)
+			case "dividend":
+				if a.amount.Valid {
+					adj.dividend.Int64 += a.amount.Int64
+					adj.dividend.Valid = true
+				} else {
+					adj.dividendUnknown = true
+				}
+			case "rights", "scheme", "unparsed":
+				adj.unadjusted = appendOnce(adj.unadjusted, a.kind)
+			}
+		}
+		if adj.shareFactor == 1 && !adj.dividend.Valid && !adj.dividendUnknown && len(adj.unadjusted) == 0 {
+			continue
+		}
+		t, p := priceAround(prices, d)
+		adj.status, adj.applied = "not_checked", true
+		hasBonus := false
+		for _, a := range chosen {
+			hasBonus = hasBonus || a.kind == "bonus"
+		}
+		if adj.shareFactor != 1 {
+			sum.ShareFactor++
+			switch {
+			case t < 0 || p < 0:
+				adj.status = "no_price"
+			case hasBonus && strings.Contains(flags[prices[t].date], "B"):
+				// NSE flagged the first trading day on/after the ex-date as ex-bonus.
+				adj.status = "exchange_flag"
+				adj.observed = sql.NullFloat64{Float64: prices[t].open / prices[p].close, Valid: true}
+			default:
+				obs := prices[t].open / prices[p].close
+				adj.observed = sql.NullFloat64{Float64: obs, Valid: true}
+				d1 := math.Abs(math.Log(obs * adj.shareFactor))
+				d0 := math.Abs(math.Log(obs))
+				switch {
+				case math.Abs(math.Log(adj.shareFactor)) < math.Log(r.MinCheckableFactor):
+					adj.status = "ambiguous"
+				case d1 <= math.Log(1+r.CheckTolerance) && d1 < d0:
+					adj.status = "confirmed"
+				case d0 < d1:
+					adj.status, adj.applied = "mismatch", false
+				default:
+					adj.status = "ambiguous"
+				}
+			}
+			switch adj.status {
+			case "confirmed":
+				sum.Confirmed++
+			case "exchange_flag":
+				sum.ExchangeFlag++
+			case "mismatch":
+				sum.Mismatch++
+			case "ambiguous":
+				sum.Ambiguous++
+			case "no_price":
+				sum.NoPrice++
+			}
+		}
+		if adj.dividend.Valid && p >= 0 && float64(adj.dividend.Int64)/100 > r.MaxDividendShare*prices[p].close {
+			adj.dividend = sql.NullInt64{}
+			adj.dividendUnknown = true
+			sum.DividendTooBig++
+		}
+		if adj.dividend.Valid {
+			sum.Dividends++
+		}
+		if adj.dividendUnknown {
+			sum.DividendUnknown++
+		}
+		if len(adj.unadjusted) > 0 {
+			sum.Unadjusted++
+		}
+		sum.Adjustments++
+		out = append(out, adj)
+	}
+	return out
+}
+
+// priceAround returns the index of the first trading day on or after d, and of the
+// trading day before it (-1 when missing).
+func priceAround(prices []priceRow, d string) (t, p int) {
+	t = sort.Search(len(prices), func(i int) bool { return prices[i].date >= d })
+	if t == len(prices) {
+		return -1, -1
+	}
+	return t, t - 1
+}
+
+// batch inserts rows many at a time (one statement per batchRows rows), which is much
+// faster in SQLite than one statement per row.
+type batch struct {
+	ctx  context.Context
+	tx   *sql.Tx
+	head string
+	cols int
+	args []any
+}
+
+const batchRows = 400
+
+func (b *batch) add(vals ...any) error {
+	b.args = append(b.args, vals...)
+	if len(b.args) >= batchRows*b.cols {
+		return b.flush()
+	}
+	return nil
+}
+
+func (b *batch) flush() error {
+	if len(b.args) == 0 {
+		return nil
+	}
+	n := len(b.args) / b.cols
+	row := "(" + strings.Repeat("?, ", b.cols-1) + "?)"
+	q := b.head + strings.Repeat(row+", ", n-1) + row
+	_, err := b.tx.ExecContext(b.ctx, q, b.args...)
+	b.args = b.args[:0]
+	return err
+}
+
+func writeReturns(ctx context.Context, ins *batch, id int64, prices []priceRow, adjs []adjustment, r Rules, sum *Summary) error {
+	k := 0
+	for i := 1; i < len(prices); i++ {
+		prev, cur := prices[i-1], prices[i]
+		factor, div, flags := 1.0, 0.0, 0
+		explained := false
+		for k < len(adjs) && adjs[k].exDate <= cur.date {
+			a := adjs[k]
+			k++
+			if a.exDate <= prev.date {
+				continue // before this security's first day (or a stale notice)
+			}
+			if a.applied {
+				factor *= a.shareFactor
+				if a.shareFactor != 1 {
+					explained = true
+				}
+			} else {
+				flags |= FlagUnadjusted
+			}
+			if a.dividend.Valid {
+				div += float64(a.dividend.Int64) / 100
+			}
+			if a.dividendUnknown {
+				flags |= FlagDividendUnknown
+			}
+			if len(a.unadjusted) > 0 {
+				flags |= FlagUnadjusted
+				explained = true // a scheme or rights issue can move the price a lot
+			}
+		}
+		price := cur.close*factor/prev.close - 1
+		total := (cur.close*factor+div)/prev.close - 1
+		if days := pit.MustDate(cur.date).DaysSince(pit.MustDate(prev.date)); days > r.GapDays {
+			flags |= FlagGap
+			sum.Gaps++
+		}
+		if !explained && flags&FlagGap == 0 && (1+total > r.JumpRatio || 1+total < 1/r.JumpRatio) {
+			flags |= FlagJump
+			sum.Jumps++
+		}
+		if err := ins.add(id, cur.date, prev.date, price, total, flags); err != nil {
+			return fmt.Errorf("return %d %s: %w", id, cur.date, err)
+		}
+		sum.Returns++
+	}
+	return nil
+}
+
+func loadActions(ctx context.Context, db *sql.DB) (map[int64][]action, error) {
+	// A notice whose text says it was cancelled carries no action.
+	rows, err := db.QueryContext(ctx, `SELECT n.security_id, n.notice_id, n.ex_date, n.first_seen, n.last_seen, n.available_at,
+		a.kind, a.amount_paise, a.new_shares, a.held_shares, a.from_fv_paise, a.to_fv_paise
+		FROM corp_actions a JOIN corp_notices n USING (notice_id)
+		WHERE n.security_id IS NOT NULL AND n.purpose NOT LIKE '%CANCEL%'`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	m := map[int64][]action{}
+	for rows.Next() {
+		var id int64
+		var a action
+		if err := rows.Scan(&id, &a.notice, &a.exDate, &a.firstSeen, &a.noticeLastSeen, &a.noticeAvailable,
+			&a.kind, &a.amount, &a.newShares, &a.heldShares, &a.fromFV, &a.toFV); err != nil {
+			return nil, err
+		}
+		m[id] = append(m[id], a)
+	}
+	return m, rows.Err()
+}
+
+// loadFlags reads NSE's ex-date flags: security → trade date → flag.
+func loadFlags(ctx context.Context, db *sql.DB) (map[int64]map[string]string, error) {
+	rows, err := db.QueryContext(ctx, `SELECT security_id, trade_date, flag FROM ex_flags`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	m := map[int64]map[string]string{}
+	for rows.Next() {
+		var id int64
+		var d, f string
+		if err := rows.Scan(&id, &d, &f); err != nil {
+			return nil, err
+		}
+		if m[id] == nil {
+			m[id] = map[string]string{}
+		}
+		m[id][d] = f
+	}
+	return m, rows.Err()
+}
+
+func appendOnce(s []string, v string) []string {
+	for _, x := range s {
+		if x == v {
+			return s
+		}
+	}
+	return append(s, v)
+}
+
+func b2i(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}

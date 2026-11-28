@@ -26,6 +26,19 @@ Usage:
                                         download and store every missing daily price
                                         file (NSE bhavcopy) up to DATE (default today);
                                         safe to stop with Ctrl-C and run again
+  stockup fetch bundles [-limit N]      download NSE's daily PR bundle (corporate actions,
+                                        index closes) for every stored trading day
+                                        since 2010, then ingest them; run after
+                                        fetch prices
+  stockup bundles ingest                ingest downloaded bundles (no downloads)
+  stockup fetch lists [-offline]        download NSE's symbol-change, name-change,
+                                        delisted and listed-company lists and import
+                                        them (-offline: import the saved copies)
+  stockup rebuild prices -out NEW.db    rebuild securities, prices and bundle contents
+                                        into a new database from the raw store only
+                                        (no downloads), e.g. after identity rules change
+  stockup returns build                 rebuild adjustments (splits, bonuses, dividends,
+                                        checked against prices) and daily total returns
   stockup prices status                 what's stored: days, securities, rows
   stockup prices show SYMBOL [-on DATE] [-days N]
                                         last N days of raw prices for a symbol
@@ -47,7 +60,7 @@ func run(args []string) error {
 		return errors.New("no command")
 	}
 	cmd, rest := args[0], args[1:]
-	if (cmd == "config" || cmd == "raw" || cmd == "fetch" || cmd == "prices") && len(rest) > 0 {
+	if (cmd == "config" || cmd == "raw" || cmd == "fetch" || cmd == "prices" || cmd == "rebuild" || cmd == "bundles" || cmd == "returns") && len(rest) > 0 {
 		cmd, rest = cmd+" "+rest[0], rest[1:]
 	}
 	switch cmd {
@@ -59,6 +72,16 @@ func run(args []string) error {
 		return rawVerify(rest)
 	case "fetch prices":
 		return fetchPrices(rest)
+	case "fetch bundles":
+		return fetchBundles(rest)
+	case "fetch lists":
+		return fetchLists(rest)
+	case "rebuild prices":
+		return rebuildPrices(rest)
+	case "bundles ingest":
+		return bundlesIngest(rest)
+	case "returns build":
+		return returnsBuild(rest)
 	case "prices status":
 		return pricesStatus(rest)
 	case "prices show":

@@ -21,6 +21,10 @@ fetch:
   # NSE daily price files. Legacy format up to 5 Jul 2024, UDiFF from 8 Jul 2024.
   legacy_bhavcopy_url: "https://nsearchives.nseindia.com/content/historical/EQUITIES/{YYYY}/{MON}/cm{DD}{MON}{YYYY}bhav.csv.zip"
   udiff_bhavcopy_url: "https://nsearchives.nseindia.com/content/cm/BhavCopy_NSE_CM_0_0_0_{YYYYMMDD}_F_0000.csv.zip"
+  # NSE's daily "PR" bundle (corporate actions, index closes, market caps), from Jan 2010.
+  pr_bundle_url: "https://nsearchives.nseindia.com/archives/equities/bhavcopy/pr/PR{DD}{MM}{YY}.zip"
+  # NSE's reference lists: symbolchange.csv, namechange.csv, delisted.csv, EQUITY_L.csv.
+  reference_list_url: "https://nsearchives.nseindia.com/content/equities/{NAME}"
 
 # NSE trading hours, in India time (IST, UTC+05:30, no daylight saving).
 # A rebalance "at the open" on day D may use facts published up to the open time on D.
@@ -49,3 +53,40 @@ prices:
   # stored close, a trading session was missed (e.g. a Budget-day Saturday or Diwali
   # muhurat session); the skipped weekend days in between are then fetched.
   missed_session_share: 0.5
+  # NSE's symbol-change list joins OLD → NEW into one security only if the effective
+  # date, the old symbol's last trade and the new symbol's first trade are this close.
+  # Wider gaps (e.g. relisted after years of suspension) stay two securities.
+  rename_window_days: 7
+
+# NSE's daily "PR" bundle: one zip per trading day holding that day's corporate actions
+# (bc file: splits, bonuses, dividends with their ex-dates), index closes and per-stock
+# "ex-date today" flags (pd file) and market caps. See Market/Lesson14.
+pr_bundle:
+  start_date: "2010-01-04"       # NSE's archive starts here (Dec 2009 and earlier: 404)
+
+# Turning prices and corporate actions into returns (stockup returns build). See
+# Market/Lesson13. Not part of the rules hash yet: the strategy (Phase 6) will be.
+returns:
+  # A split or bonus is "confirmed" when the stock opens on its ex-date within ±25% of
+  # the price the action implies (a 1:1 bonus: about half the previous close). If the
+  # price moved as if nothing happened, the action is not applied and is flagged.
+  check_tolerance: 0.25
+  # Share factors closer to 1 than this (e.g. a 1:10 bonus, ×1.1) can't be told apart
+  # from a normal day's move, so they are applied without a verdict.
+  min_checkable_factor: 1.1
+  # A return spanning more than this many calendar days without trading is flagged
+  # (usually a suspension).
+  gap_days: 30
+  # A day beyond ×1.5 or ÷1.5 that no recorded action explains is flagged for review.
+  jump_ratio: 1.5
+  # A "dividend" above half the previous close is almost always a percentage of face
+  # value typed as rupees; it is treated as an unknown amount.
+  max_dividend_share: 0.5
+
+# Index series. NSE renamed indices over the years; each id lists every name it was
+# printed under in the PR bundle's pd file, oldest first (checked with
+# `stockup indices names`).
+indices:
+  aliases:
+    nifty50: ["S&P CNX Nifty", "CNX Nifty", "Nifty 50"]
+    nifty500: ["S&P CNX 500", "CNX 500", "Nifty 500"]

@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/AnkitSinha0/stockup/internal/pit"
+	"github.com/AnkitSinha0/stockup/internal/returns"
 	"gopkg.in/yaml.v3"
 )
 
@@ -34,7 +35,10 @@ type Config struct {
 	Market     Market
 	Disclosure Disclosure
 	Prices     Prices
-	File       string // absolute path of the file this was loaded from
+	Bundle     Bundle
+	Returns    returns.Rules
+	Indices    map[string][]string // index id → names NSE printed it under over the years
+	File       string              // absolute path of the file this was loaded from
 }
 
 // Prices controls the daily price files (NSE bhavcopies).
@@ -45,6 +49,13 @@ type Prices struct {
 	PublishAfterMinute int      // today's file is requested only after this IST minute of the day
 	PendingDays        int      // a missing file newer than this is "not published yet", not a holiday
 	MissedSessionShare float64  // share of stocks whose previous close disagrees before a skipped weekend is fetched
+	RenameWindowDays   int      // NSE's symbol-change list joins two symbols only within this many days
+}
+
+// Bundle controls NSE's daily "PR" bundle: the zip with that day's corporate actions
+// (bc file), index closes and per-stock flags (pd file) and market caps. Operational.
+type Bundle struct {
+	StartDate pit.Date // first trading day NSE's archive has a bundle for
 }
 
 // Paths: where data lives. Operational, not part of the rules hash.
@@ -65,6 +76,8 @@ type Fetch struct {
 	Timeout       time.Duration
 	LegacyBhavURL string // template with {DD} {MON} {YYYY}
 	UDiFFBhavURL  string // template with {YYYYMMDD}
+	BundleURL     string // template with {DD} {MM} {YY}
+	ListURL       string // template with {NAME}, the reference list's file name
 }
 
 // Market holds NSE trading hours as minutes after midnight, India time.
@@ -86,6 +99,22 @@ type fileConfig struct {
 	Market     *fileMarket     `yaml:"market"`
 	Disclosure *fileDisclosure `yaml:"disclosure_deadlines"`
 	Prices     *filePrices     `yaml:"prices"`
+	Bundle     *fileBundle     `yaml:"pr_bundle"`
+	Returns    *fileReturns    `yaml:"returns"`
+	Indices    *fileIndices    `yaml:"indices"`
+}
+type fileReturns struct {
+	CheckTolerance     *float64 `yaml:"check_tolerance"`
+	MinCheckableFactor *float64 `yaml:"min_checkable_factor"`
+	GapDays            *int     `yaml:"gap_days"`
+	JumpRatio          *float64 `yaml:"jump_ratio"`
+	MaxDividendShare   *float64 `yaml:"max_dividend_share"`
+}
+type fileIndices struct {
+	Aliases map[string][]string `yaml:"aliases"`
+}
+type fileBundle struct {
+	StartDate *string `yaml:"start_date"`
 }
 type filePrices struct {
 	StartDate          *string  `yaml:"start_date"`
@@ -94,6 +123,7 @@ type filePrices struct {
 	PublishAfter       *string  `yaml:"publish_after"`
 	PendingDays        *int     `yaml:"pending_days"`
 	MissedSessionShare *float64 `yaml:"missed_session_share"`
+	RenameWindowDays   *int     `yaml:"rename_window_days"`
 }
 type filePaths struct {
 	DataDir *string `yaml:"data_dir"`
@@ -107,6 +137,8 @@ type fileFetch struct {
 	TimeoutSeconds *int    `yaml:"timeout_seconds"`
 	LegacyBhavURL  *string `yaml:"legacy_bhavcopy_url"`
 	UDiFFBhavURL   *string `yaml:"udiff_bhavcopy_url"`
+	BundleURL      *string `yaml:"pr_bundle_url"`
+	ListURL        *string `yaml:"reference_list_url"`
 }
 type fileMarket struct {
 	OpenTime  *string `yaml:"open_time"`
@@ -194,6 +226,57 @@ func parse(raw []byte, abs string) (*Config, error) {
 		}
 		c.Fetch.LegacyBhavURL = urlTemplate(f.Fetch.LegacyBhavURL, "fetch.legacy_bhavcopy_url", []string{"{DD}", "{MON}", "{YYYY}"}, bad)
 		c.Fetch.UDiFFBhavURL = urlTemplate(f.Fetch.UDiFFBhavURL, "fetch.udiff_bhavcopy_url", []string{"{YYYYMMDD}"}, bad)
+		c.Fetch.BundleURL = urlTemplate(f.Fetch.BundleURL, "fetch.pr_bundle_url", []string{"{DD}", "{MM}", "{YY}"}, bad)
+		c.Fetch.ListURL = urlTemplate(f.Fetch.ListURL, "fetch.reference_list_url", []string{"{NAME}"}, bad)
+	}
+
+	// pr_bundle
+	if f.Bundle == nil {
+		bad("pr_bundle: section missing")
+	} else {
+		c.Bundle.StartDate = date(f.Bundle.StartDate, "pr_bundle.start_date", bad)
+	}
+
+	// returns
+	if f.Returns == nil {
+		bad("returns: section missing")
+	} else {
+		share := func(v *float64, key string, lo, hi float64) float64 {
+			switch {
+			case v == nil:
+				bad("%s: missing", key)
+			case *v <= lo || *v >= hi:
+				bad("%s: %v must be between %v and %v", key, *v, lo, hi)
+			default:
+				return *v
+			}
+			return 0
+		}
+		c.Returns.CheckTolerance = share(f.Returns.CheckTolerance, "returns.check_tolerance", 0, 1)
+		c.Returns.MinCheckableFactor = share(f.Returns.MinCheckableFactor, "returns.min_checkable_factor", 1, 2)
+		c.Returns.GapDays = days(f.Returns.GapDays, "returns.gap_days", bad)
+		c.Returns.JumpRatio = share(f.Returns.JumpRatio, "returns.jump_ratio", 1, 10)
+		c.Returns.MaxDividendShare = share(f.Returns.MaxDividendShare, "returns.max_dividend_share", 0, 1)
+	}
+
+	// indices
+	if f.Indices == nil || len(f.Indices.Aliases) == 0 {
+		bad("indices.aliases: missing or empty")
+	} else {
+		c.Indices = map[string][]string{}
+		owner := map[string]string{}
+		for id, names := range f.Indices.Aliases {
+			if len(names) == 0 {
+				bad("indices.aliases.%s: no names", id)
+			}
+			for _, n := range names {
+				if prev, dup := owner[n]; dup {
+					bad("indices.aliases: %q is listed under both %s and %s", n, prev, id)
+				}
+				owner[n] = id
+			}
+			c.Indices[id] = names
+		}
 	}
 
 	// prices
@@ -220,6 +303,7 @@ func parse(raw []byte, abs string) (*Config, error) {
 		}
 		c.Prices.PublishAfterMinute = clockMinute(f.Prices.PublishAfter, "prices.publish_after", bad)
 		c.Prices.PendingDays = days(f.Prices.PendingDays, "prices.pending_days", bad)
+		c.Prices.RenameWindowDays = days(f.Prices.RenameWindowDays, "prices.rename_window_days", bad)
 		switch {
 		case f.Prices.MissedSessionShare == nil:
 			bad("prices.missed_session_share: missing")

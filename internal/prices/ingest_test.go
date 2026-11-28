@@ -126,6 +126,71 @@ func TestSameIssuerNewISINIsSameCompany(t *testing.T) {
 	}
 }
 
+// Rule 5, the ZEETELE → ZEEL shape (28 Feb 2007): before 2011 there's no ISIN, and only
+// NSE's symbol-change list says the two symbols are one company.
+func TestListedRenameJoinsPreISINHistory(t *testing.T) {
+	e := setup(t)
+	e.in.RenameWindowDays = 7
+	e.in.Renames = map[string][]Rename{"ZEEL": {{Old: "ZEETELE", Effective: pit.MustDate("2007-02-28")}}}
+	e.day("2007-02-26", "ZEETELE -")
+	e.day("2007-02-27", "ZEETELE -")
+	r := e.day("2007-02-28", "ZEEL -")
+	if r.ListedRenames != 1 || r.Renames != 1 || r.NewSecurities != 0 {
+		t.Fatalf("result = %+v", r)
+	}
+	if e.resolve(security.NSESymbol, "ZEETELE", "2007-02-27") != e.resolve(security.NSESymbol, "ZEEL", "2007-02-28") {
+		t.Fatal("listed rename created a second security")
+	}
+	// The old symbol is closed: if someone reuses it later, that's a new company.
+	r = e.day("2008-05-05", "ZEEL -", "ZEETELE -")
+	if r.NewSecurities != 1 {
+		t.Fatalf("reuse of the old symbol: %+v", r)
+	}
+	// Its first ISIN in 2011 still attaches to the joined history.
+	r = e.day("2011-06-01", "ZEEL "+tcs)
+	if r.FirstISINs != 1 || e.resolve(security.ISIN, tcs, "2011-06-01") != e.resolve(security.NSESymbol, "ZEETELE", "2007-02-27") {
+		t.Fatalf("first ISIN: %+v", r)
+	}
+}
+
+func TestListedRenameRefusals(t *testing.T) {
+	cases := map[string]func(e *env) Result{
+		// Old symbol stopped trading long before: a relisting after suspension, not a rename.
+		"long gap": func(e *env) Result {
+			e.day("2010-01-04", "OLDX -")
+			return e.day("2010-03-01", "NEWX -")
+		},
+		// Old symbol still trading today: two companies.
+		"both trade": func(e *env) Result {
+			e.day("2010-02-26", "OLDX -")
+			return e.day("2010-03-01", "NEWX -", "OLDX -")
+		},
+		// Effective date far from today.
+		"wrong date": func(e *env) Result {
+			e.day("2012-02-28", "OLDX "+tcs)
+			return e.day("2012-03-01", "NEWX "+tcsNew) // same issuer, so only the date refuses it
+		},
+		// Different issuer codes: the list can't join two different companies.
+		"other issuer": func(e *env) Result {
+			e.day("2010-02-26", "OLDX "+tcs)
+			return e.day("2010-03-01", "NEWX "+otherCo)
+		},
+	}
+	for name, run := range cases {
+		e := setup(t)
+		e.in.RenameWindowDays = 7
+		eff := "2010-03-01"
+		if name == "wrong date" {
+			eff = "2011-03-01"
+		}
+		e.in.Renames = map[string][]Rename{"NEWX": {{Old: "OLDX", Effective: pit.MustDate(eff)}}}
+		r := run(e)
+		if r.ListedRenames != 0 || r.NewSecurities != 1 {
+			t.Errorf("%s: %+v", name, r)
+		}
+	}
+}
+
 func TestTickerReuseCreatesNewCompany(t *testing.T) {
 	e := setup(t)
 	e.day("2015-01-01", "ABC "+tcs)

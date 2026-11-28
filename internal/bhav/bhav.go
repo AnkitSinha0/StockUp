@@ -61,6 +61,8 @@ func URL(template string, d pit.Date) string {
 		"{YYYY}", s[0:4],
 		"{MON}", months[mm-1],
 		"{DD}", s[8:10],
+		"{MM}", s[5:7],
+		"{YY}", s[2:4],
 	)
 	return r.Replace(template)
 }
@@ -139,7 +141,7 @@ func Parse(body []byte, d pit.Date, f Format) (*File, error) {
 		return nil, fmt.Errorf("read %s: %w", entry.Name, err)
 	}
 
-	out := &File{Date: d, Format: f, Entry: entry.Name, FileTime: zipTime(entry.Modified)}
+	out := &File{Date: d, Format: f, Entry: entry.Name, FileTime: ZipTime(entry.Modified)}
 	switch f {
 	case Legacy:
 		err = parseLegacy(data, out)
@@ -161,7 +163,8 @@ func entryName(d pit.Date, f Format) string {
 	return URL("BhavCopy_NSE_CM_0_0_0_{YYYYMMDD}_F_0000.csv", d)
 }
 
-// zipTime turns a zip entry's modification time into a real instant.
+// ZipTime turns a zip entry's modification time into a real instant. Used for every
+// NSE zip (price files and PR bundles).
 //
 // The trap (seen in real NSE files): a zip entry stores its time either as an
 // "extended timestamp" (a real instant; Go reports it in a +05:30 zone for NSE files)
@@ -169,7 +172,7 @@ func entryName(d pit.Date, f Format) string {
 // entries Go labels the wall-clock time as UTC. NSE's clocks run on India time, so
 // "17:33 UTC" really means 17:33 IST. Taking it literally would move the file 5.5
 // hours later than it really was.
-func zipTime(t time.Time) time.Time {
+func ZipTime(t time.Time) time.Time {
 	if t.Location() == time.UTC {
 		return time.Date(t.Year(), t.Month(), t.Day(), t.Hour(), t.Minute(), t.Second(), 0, pit.IST)
 	}
