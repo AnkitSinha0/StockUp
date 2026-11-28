@@ -391,13 +391,18 @@ func inferred(prices []priceRow, r Rules) []adjustment {
 		if obs >= r.InferMaxOpen {
 			continue
 		}
+		// The nearest standard factor to the open or the close (the first trade of the
+		// day is sometimes far off: CAMLIN 2008 opened 15% away, closed within 3%).
+		closeObs := cur.close / prev
 		best, bestDist := 0.0, math.Inf(1)
 		for _, f := range r.InferFactors {
-			if d := math.Abs(math.Log(obs * f)); d < bestDist {
+			d := math.Min(math.Abs(math.Log(obs*f)), math.Abs(math.Log(closeObs*f)))
+			if d < bestDist {
 				best, bestDist = f, d
 			}
 		}
-		if bestDist > math.Log(1+r.InferTolerance) || math.Abs(math.Log(cur.close*best/prev)) > math.Log(1+r.InferCloseRange) {
+		wide := math.Log(1 + r.InferCloseRange)
+		if bestDist > math.Log(1+r.InferTolerance) || math.Abs(math.Log(obs*best)) > wide || math.Abs(math.Log(closeObs*best)) > wide {
 			continue
 		}
 		at, _ := pit.ParseDate(cur.date)

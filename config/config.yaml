@@ -84,13 +84,14 @@ returns:
   max_dividend_share: 0.5
   # Before NSE's bundle archive (2005–2009) there are no notices, so splits and bonuses
   # are inferred from prices: the stock opens more than 25% below the previous close
-  # (price bands make that impossible on a normal day), within ±8% of a standard ratio,
-  # and closes within ±25% of that level. Factors: ×2 (1:1 bonus or ₹10 → ₹5), ×2.5,
-  # ×3, ×4, ×5 (₹10 → ₹2), ×10 (₹10 → ₹1). Not ×1.5 (a 1:2 bonus): a real one-third
-  # crash looks the same, and a wrongly inferred split would hide a real loss. Checked
-  # against 2010–11's real notices: 124 of 150 found, no false finds (DECISIONS.md).
-  # Before 2010 the same drop on a demerger is also caught, as value passed to holders.
-  infer_factors: [2, 2.5, 3, 4, 5, 10]
+  # (price bands make that impossible on a normal day), its open or close is within ±8%
+  # of a standard ratio, and both are within ±25% of it. Factors: ×2 (1:1 bonus or
+  # ₹10 → ₹5), ×2.5, ×3, ×4, ×5 (₹10 → ₹2), ×10 (₹10 → ₹1), ×20 (a split plus a 1:1
+  # bonus). Not ×1.5 (a 1:2 bonus): a real one-third crash looks the same, and a
+  # wrongly inferred split would hide a real loss. Checked against 2010–11's real
+  # notices: 138 of 162 found, no false finds, 6 with an approximate factor
+  # (DECISIONS.md). Before 2010 a demerger's drop is caught too, as value passed on.
+  infer_factors: [2, 2.5, 3, 4, 5, 10, 20]
   infer_max_open: 0.75
   infer_tolerance: 0.08
   infer_close_range: 0.25

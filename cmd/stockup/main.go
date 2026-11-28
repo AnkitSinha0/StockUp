@@ -39,6 +39,9 @@ Usage:
                                         (no downloads), e.g. after identity rules change
   stockup returns build                 rebuild adjustments (splits, bonuses, dividends,
                                         checked against prices) and daily total returns
+  stockup returns show SYMBOL [-from DATE] [-to DATE]
+                                        a stock's adjustments and its growth with and
+                                        without dividends (for spot checks)
   stockup endings build                 decide how each security that stopped trading
                                         ended (delisted, merged, suspended...) and what
                                         a holder got
@@ -89,6 +92,8 @@ func run(args []string) error {
 		return returnsBuild(rest)
 	case "endings build":
 		return endingsBuild(rest)
+	case "returns show":
+		return returnsShow(rest)
 	case "indices names":
 		return indicesNames(rest)
 	case "indices show":

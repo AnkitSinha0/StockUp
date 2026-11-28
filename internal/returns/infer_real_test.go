@@ -27,7 +27,7 @@ func TestInferenceAgainstNotices(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	r := Rules{InferBefore: to, InferFactors: []float64{2, 2.5, 3, 4, 5, 10}, InferMaxOpen: 0.75, InferTolerance: 0.08, InferCloseRange: 0.25, OpenMinute: 555}
+	r := Rules{InferBefore: to, InferFactors: []float64{2, 2.5, 3, 4, 5, 10, 20}, InferMaxOpen: 0.75, InferTolerance: 0.08, InferCloseRange: 0.25, OpenMinute: 555}
 
 	// Real actions: applied notice adjustments with a share factor big enough to see.
 	real := map[int64][]adjustment{}

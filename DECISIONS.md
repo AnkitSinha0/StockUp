@@ -163,10 +163,11 @@ Alternative considered: trusting every notice. Rejected: a split applied on the 
 Would flip if: NSE publishes the final ex-date per action in a cleaner form.
 
 ## [2026-11-28] Before 2010, splits and bonuses are inferred from prices; dividends are missing
-Why: there's no corporate-action file for 2005–2009. Price bands (at most 20% for most stocks) mean a stock can't normally open more than 25% below its previous close. When it does, lands within ±8% of a standard ratio and closes near that level, it's a split or bonus. Tested against 2010–11's real notices:
-- 124 of the 150 real actions of ×1.45 or more were found;
-- no false finds: the 4 "extras" were a real bonus our parser missed in that snapshot and 3 demergers, which are real value transfers too;
-- 2 wrong factors, both close (×2 vs ×1.8, ×3 vs ×3.5).
+Why: there's no corporate-action file for 2005–2009. Price bands (at most 20% for most stocks) mean a stock can't normally open more than 25% below its previous close. When it does, its open or close lands within ±8% of a standard ratio and both lie within ±25% of it, it's a split or bonus. The first trade of a day can be far off (CAMLIN 2008 opened 15% away and closed within 3%), so either price may match. Tested against 2010–11's real notices (162 actions of ×1.45 or more, demergers included):
+- 138 found;
+- no false finds (an earlier, open-only version's 4 "extras" were a real bonus our parser had missed and 3 demergers);
+- 6 approximate factors on odd ratios (×2 for ×1.78, ×5 for ×6), each wrong on that one day only.
+TCS is a hand check: its 1:1 bonuses of July 2006 and June 2009 are both inferred at exactly half the previous close.
 ×1.5 (a 1:2 bonus) is left out: a real one-third crash looks the same, and a wrongly inferred split would hide a real loss, while a missed one shows up as a flagged jump. Dividends can't be inferred, so 2005–2009 returns leave them out. A backtest over those years understates returns by roughly the dividend yield.
 Alternative considered: starting every backtest in 2010. Kept as an option for Phase 7, but 2008 is the one crash in the data, and it's worth keeping with its caveat.
 Would flip if: an official pre-2010 corporate-action list turns up (e.g. a file the user downloads from NSE's website).
