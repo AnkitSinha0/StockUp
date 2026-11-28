@@ -42,6 +42,8 @@ Usage:
   stockup endings build                 decide how each security that stopped trading
                                         ended (delisted, merged, suspended...) and what
                                         a holder got
+  stockup indices names [-match TEXT]   every index name in the bundles, with dates
+  stockup indices show ALIAS [-days N]  an index series joined across NSE's renames
   stockup prices status                 what's stored: days, securities, rows
   stockup prices show SYMBOL [-on DATE] [-days N]
                                         last N days of raw prices for a symbol
@@ -63,7 +65,7 @@ func run(args []string) error {
 		return errors.New("no command")
 	}
 	cmd, rest := args[0], args[1:]
-	if (cmd == "config" || cmd == "raw" || cmd == "fetch" || cmd == "prices" || cmd == "rebuild" || cmd == "bundles" || cmd == "returns" || cmd == "endings") && len(rest) > 0 {
+	if (cmd == "config" || cmd == "raw" || cmd == "fetch" || cmd == "prices" || cmd == "rebuild" || cmd == "bundles" || cmd == "returns" || cmd == "endings" || cmd == "indices") && len(rest) > 0 {
 		cmd, rest = cmd+" "+rest[0], rest[1:]
 	}
 	switch cmd {
@@ -87,6 +89,10 @@ func run(args []string) error {
 		return returnsBuild(rest)
 	case "endings build":
 		return endingsBuild(rest)
+	case "indices names":
+		return indicesNames(rest)
+	case "indices show":
+		return indicesShow(rest)
 	case "prices status":
 		return pricesStatus(rest)
 	case "prices show":

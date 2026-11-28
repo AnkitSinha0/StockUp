@@ -47,7 +47,11 @@ Three points a year missed by ignoring dividends compounds to a big difference o
 
 - **Phase 1** downloads every bhavcopy since 2005 and stores the prices **exactly as NSE published them**: raw and unadjusted, with the file's publish time as `available_at`. NSE changed the file format on 8 July 2024. On 5 July 2024 both formats exist, and they match row for row, which gives the two parsers a real cross-check.
 - **What gets kept.** It keeps series EQ, BE and BZ. It also records what each security is from its ISIN, because the EQ series also contains ETFs and mutual-fund units (ISINs starting `INF`). Only company shares (`INE`) will enter the stock universe.
-- **Phase 2** reads NSE's corporate-action records and builds **adjustment factors** separately. Raw prices are never overwritten, so an adjustment mistake can be fixed and recomputed.
+- **Phase 2** builds **adjustments** separately from the raw prices, which are never overwritten. A mistake can be fixed and everything recomputed.
+  - **From 2010:** the actions come from NSE's daily corporate-action list, e.g. `BONUS 1:1/DIV-RS 29`. Every split or bonus is **checked against the price**: on a 1:1 bonus the stock must open near half its previous close, or NSE's own ex-bonus flag (`XB`) must mark that day. One that fails the check isn't applied, and it is flagged for review. That's how a withdrawn or rescheduled action is caught.
+  - **2005–2009:** NSE's archive has no corporate-action list. A split or bonus is **inferred** when a stock opens far below its previous close at a standard ratio (½, ⅕, 1/10…). Daily price limits make that impossible on a normal day. Dividends can't be seen this way, so for those years returns leave dividends out, and a backtest over them understates returns slightly.
+  - **Demergers:** when a company spins off a division, its price falls because holders receive shares of the new company. stockUp treats that day as value-neutral, the usual approximation, and flags it.
+  - **Daily total return** = (close × share factor + dividend) ÷ previous close − 1.
 - **Returns and liquidity.** Every return the engine uses (momentum, volatility, backtests) comes from adjusted prices plus dividends. Liquidity comes from turnover in ₹, not share count, because a ₹10 stock and a ₹10,000 stock trade very different share counts for the same money.
 
 ## 4. The beginner mistake

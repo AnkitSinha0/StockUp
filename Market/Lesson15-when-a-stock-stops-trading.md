@@ -34,10 +34,13 @@ The lazy version books ₹40,000 for stock D that nobody could ever collect. Acr
 
 - **Every security has an ending.** Phase 2 gives each security that stops trading an ending: renamed (the history continues), merged (into which security, at what ratio), delisted voluntarily (cash), delisted compulsorily or liquidated, or still unexplained. Phase 2's gate is that **every vanished symbol resolves**.
 - **Where the endings come from.** NSE's symbol-change and name-change lists, its delisted list, and the corporate-action file. The exchange's own records, never a guess from the price chart.
-- **The conservative rule.** When the money a shareholder really received is unknown, stockUp assumes the worse outcome:
-  - compulsory delisting and liquidation end at **zero**;
-  - a voluntary delisting ends at the last traded price, because the exit price is usually higher;
-  - an unexplained ending is **flagged**, and a backtest may not quietly invent a price for it.
+- **The conservative rule.** When the money a shareholder really received is unknown, stockUp assumes the worse outcome. The values are in `config/config.yaml` under `endings.values`:
+  - a voluntary delisting ends at the **last traded price**, because the exit price is usually higher;
+  - a merger also ends at the last price, because the market already prices the swap ratio in;
+  - compulsory delisting, liquidation and suspension end at **zero**, because nobody can sell those shares;
+  - a company back after years under a new name (often after insolvency) ends at zero for the old holders;
+  - an ending with no record is **unexplained**. It is counted and valued at zero, never quietly given a price.
+- **NSE's delisted list stops in November 2020.** After that, endings come from merger notices and from whether the company is still on NSE's list of listed companies.
 - **Before 2011 renames looked like deaths.** Price files had no ISIN, so a pre-2011 rename appeared as one company dying and a new one being born. The symbol-change list joins the two histories back together.
 
 ## 4. The beginner mistake
