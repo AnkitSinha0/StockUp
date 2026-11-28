@@ -10,7 +10,7 @@
 |---|---|
 | **Open / High / Low / Close** | The first trade price, the highest, the lowest, and the official closing price (a weighted average of the last 30 minutes) |
 | **Last** | The very last trade price. Usually close to Close, but not always the same |
-| **Previous close** | Yesterday's official close. It's adjusted on the day a split or bonus takes effect, so it may not match yesterday's file |
+| **Previous close** | Yesterday's official close, exactly as it was. It is **not** adjusted for a split or bonus: on TCS's 1:1 bonus day (31 May 2018) the file shows a previous close of ₹3,514.10 and a close of ₹1,741.05. The fake halving is in the raw data, and fixing it is stockUp's job |
 | **Volume / Turnover** | How many shares traded, and their total value in ₹. Turnover is how stockUp measures liquidity: can you buy without moving the price? |
 | **Series** | The trading category. **EQ** = normal shares. **BE** = "trade-to-trade": every trade must be settled by actual delivery, used for stocks under surveillance, which is itself a warning sign. **BZ** = companies that broke listing rules |
 
