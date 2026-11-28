@@ -95,6 +95,14 @@ returns:
   infer_max_open: 0.75
   infer_tolerance: 0.08
   infer_close_range: 0.25
+  # NSE's bc file misses some later splits (SHRIRAMFIN ₹10 → ₹2, Jan 2025, isn't in it).
+  # true: the same price test also runs after pr_bundle.start_date, on days no notice
+  # with a share-count action, scheme or rights issue covers (within 10 days).
+  infer_after_bundle_start: true
+  # Below ₹2 a single 5-paise price tick is 2.5% or more: a ₹0.10 stock trading at
+  # ₹0.05 "halves" every few days. 171 of the first 200 later inferences were such
+  # ticks (all under ₹1), so nothing is inferred from a previous close below ₹2.
+  infer_min_price: 2
 
 # How a security that stopped trading ended (stockup endings build). See Market/Lesson15.
 endings:
@@ -104,12 +112,24 @@ endings:
   delisting_before_days: 30
   delisting_after_days: 1100
   scheme_window_days: 60       # a merger/arrangement notice within 60 days of the last trade
+  # Only stocks are judged: rights entitlements end by design within weeks, and funds
+  # aren't in the stock universe. "unknown" is a pre-2011 security with no ISIN yet.
+  security_kinds: [equity, unknown]
+  # A new ISIN of the same issuer trading again within 90 days is the same company
+  # (a consolidation or capital reduction with a trading pause). The holder keeps their
+  # money only if the price confirms a plain share-count change: a split/consolidation
+  # notice (checked with returns.check_tolerance), or, for pauses up to 30 days, the
+  # price alone matching ×1 or a returns.infer_factors change either way.
+  reissue_window_days: 90
+  reissue_price_only_days: 30
   # What a holder is assumed to get, as a share of the last traded price. Only endings
   # that pay out get 1; anything that can't be sold, or isn't explained, gets 0.
   values:
     delisted_voluntary: 1      # promoter's exit offer, usually at or above the last price
     merged: 1                  # shares of the buyer; the last price already reflects the swap ratio
     relisted: 0                # back after years (often insolvency); old holders usually wiped out
+    reissued: 1                # same company, new ISIN, the price confirms a plain share-count change
+    reissued_unvalued: 0       # same issuer, but the price fits no plain change (e.g. insolvency restructuring)
     delisted_compulsory: 0     # expelled; no buyer on the exchange
     liquidated: 0              # shareholders are paid last
     suspended: 0               # can't be sold while suspended

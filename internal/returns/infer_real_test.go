@@ -27,7 +27,26 @@ func TestInferenceAgainstNotices(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	r := Rules{InferBefore: to, InferFactors: []float64{2, 2.5, 3, 4, 5, 10, 20}, InferMaxOpen: 0.75, InferTolerance: 0.08, InferCloseRange: 0.25, OpenMinute: 555}
+	r := Rules{InferBefore: to, InferFactors: []float64{2, 2.5, 3, 4, 5, 10, 20}, InferMaxOpen: 0.75, InferTolerance: 0.08, InferCloseRange: 0.25,
+		InferMinPrice: 2, OpenMinute: 555}
+
+	// Listed dividends, which come off the previous close before the price test.
+	divs := map[int64]map[string]float64{}
+	drows, err := db.Query(`SELECT security_id, ex_date, dividend_paise FROM adjustments
+		WHERE source = 'notice' AND dividend_paise IS NOT NULL AND ex_date BETWEEN ? AND ?`, from, to)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for drows.Next() {
+		var id, paise int64
+		var d string
+		drows.Scan(&id, &d, &paise)
+		if divs[id] == nil {
+			divs[id] = map[string]float64{}
+		}
+		divs[id][d] = float64(paise) / 100
+	}
+	drows.Close()
 
 	// Real actions: applied notice adjustments with a share factor big enough to see.
 	real := map[int64][]adjustment{}
@@ -63,7 +82,7 @@ func TestInferenceAgainstNotices(t *testing.T) {
 	found, falsePos, wrongFactor := 0, 0, 0
 	matched := map[int64]map[string]bool{}
 	for id, ps := range bySec {
-		for _, a := range inferred(ps, r) {
+		for _, a := range inferred(ps, divs[id], r) {
 			if a.exDate < from {
 				continue
 			}

@@ -111,8 +111,8 @@ func TestInferenceAndSchemes(t *testing.T) {
 	split := e.stock("2007-03-01 200 200", "2007-03-02 101 102")
 	// A real 40% crash (no standard ratio near 0.6): not a split, flagged as a jump.
 	crash := e.stock("2007-03-01 100 100", "2007-03-02 60 58")
-	// After 2010 the price alone is never used: the same split shape without a notice
-	// stays unadjusted (and flagged).
+	// With InferAfter off, the price alone isn't used after 2010: the same split shape
+	// without a notice stays unadjusted (and flagged).
 	late := e.stock("2011-03-01 200 200", "2011-03-02 101 102")
 	// A demerger: scheme notice, open at a third.
 	demerger := e.stock("2010-09-23 300 300", "2010-09-24 101 104")
@@ -142,6 +142,76 @@ func TestInferenceAndSchemes(t *testing.T) {
 	// Value-neutral at the open: return = close ÷ open − 1.
 	if got, f := e.ret(demerger, "2010-09-24"); math.Abs(got-(104.0/101-1)) > 1e-9 || f&FlagUnadjusted == 0 || e.status(demerger, "2010-09-24") != "scheme_value" {
 		t.Errorf("demerger: %v flags %d status %s", got, f, e.status(demerger, "2010-09-24"))
+	}
+}
+
+// After the bundle archive starts, the price test fills in splits NSE's bc file missed,
+// but never where a notice already explains the move. A huge dividend stands if the
+// ex-date open shows it.
+func TestInferAfterStartAndBigDividends(t *testing.T) {
+	e := setup(t)
+	r := rules
+	r.InferBefore, r.InferAfter, r.InferFactors, r.InferMaxOpen, r.InferTolerance, r.InferCloseRange, r.OpenMinute = "2010-01-04", true, []float64{2, 2.5, 5, 10}, 0.75, 0.08, 0.25, 555
+	r.InferMinPrice = 2
+	// STAR (Strides), Dec 2013: a listed ₹500 special dividend, not a ×2.5 split.
+	star := e.stock("2013-12-18 882.30 882.30", "2013-12-19 351 352")
+	e.notice(star, "2013-12-19", "2013-12-05", "2013-12-18", "dividend", 50000, 0)
+	// A 10-paise stock printing 5 paise: one tick, not a 1:1 bonus.
+	tick := e.stock("2019-05-15 0.10 0.10", "2019-05-16 0.05 0.05")
+	// SHRIRAMFIN-like: a ₹10 → ₹2 split with no notice at all.
+	missed := e.stock("2025-01-09 3000 3000", "2025-01-10 600 610")
+	// The split is missing but that day's dividend is listed: folded into one row.
+	withDiv := e.stock("2024-07-04 200 200", "2024-07-05 99 101")
+	e.notice(withDiv, "2024-07-05", "2024-06-20", "2024-07-04", "dividend", 300, 0)
+	// A listed 1:1 bonus explains the halving: no second factor from the price.
+	listed := e.stock("2018-05-30 3500 3500", "2018-05-31 1750 1740")
+	e.notice(listed, "2018-05-31", "2018-05-10", "2018-05-30", "bonus", 1, 1)
+	// MAJESCO, Dec 2020: ₹974 dividend on a ₹985.65 close, open ₹11.65.
+	majesco := e.stock("2020-12-22 985.65 985.65", "2020-12-23 11.65 11.80")
+	e.notice(majesco, "2020-12-23", "2020-12-10", "2020-12-22", "dividend", 97400, 0)
+	// A ₹600 "dividend" on a ₹1000 stock that opens flat: a misread, not money.
+	misread := e.stock("2020-12-22 1000 1000", "2020-12-23 1001 1002")
+	e.notice(misread, "2020-12-23", "2020-12-10", "2020-12-22", "dividend", 60000, 0)
+
+	s, err := Build(e.ctx, e.db, r, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, f := e.ret(missed, "2025-01-10"); !near(got, 610.0*5/3000-1) || f&FlagJump != 0 {
+		t.Errorf("missed split: %v flags %d", got, f)
+	}
+	var rows int
+	var factor float64
+	var div sql.NullInt64
+	e.db.QueryRow(`SELECT count(*), MAX(share_factor), MAX(dividend_paise) FROM adjustments WHERE security_id = ?`, withDiv).Scan(&rows, &factor, &div)
+	if rows != 1 || factor != 2 || div.Int64 != 300 {
+		t.Errorf("split folded into the dividend row: %d rows, factor %v, dividend %v", rows, factor, div)
+	}
+	if got, _ := e.ret(withDiv, "2024-07-05"); !near(got, (101.0*2+3)/200-1) {
+		t.Errorf("split + dividend return %v", got)
+	}
+	e.db.QueryRow(`SELECT count(*), MAX(share_factor) FROM adjustments WHERE security_id = ?`, listed).Scan(&rows, &factor)
+	if rows != 1 || factor != 2 {
+		t.Errorf("listed bonus: %d rows, factor %v (want 1 row, ×2)", rows, factor)
+	}
+	if s.InferredAfter != 2 || s.Inferred != 2 {
+		t.Errorf("inferred %d, after the start %d; want 2, 2", s.Inferred, s.InferredAfter)
+	}
+	if got, f := e.ret(majesco, "2020-12-23"); !near(got, (11.80+974)/985.65-1) || f&(FlagJump|FlagDividendUnknown) != 0 {
+		t.Errorf("MAJESCO: %v flags %d", got, f)
+	}
+	if got, f := e.ret(misread, "2020-12-23"); !near(got, 0.002) || f&FlagDividendUnknown == 0 {
+		t.Errorf("misread dividend: %v flags %d", got, f)
+	}
+	e.db.QueryRow(`SELECT count(*), MAX(share_factor) FROM adjustments WHERE security_id = ?`, star).Scan(&rows, &factor)
+	if got, _ := e.ret(star, "2013-12-19"); rows != 1 || factor != 1 || !near(got, (352.0+500)/882.30-1) {
+		t.Errorf("STAR: %d rows, factor %v, return %v (want the dividend only)", rows, factor, got)
+	}
+	if got, f := e.ret(tick, "2019-05-16"); !near(got, -0.5) || f&FlagJump == 0 {
+		t.Errorf("tick: %v flags %d (want an unexplained −50%%)", got, f)
+	}
+	if s.DividendBigConfirmed != 2 || s.DividendTooBig != 1 {
+		t.Errorf("big dividends: confirmed %d, too big %d", s.DividendBigConfirmed, s.DividendTooBig)
 	}
 }
 

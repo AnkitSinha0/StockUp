@@ -48,12 +48,17 @@ returns:
   infer_max_open: 0.75
   infer_tolerance: 0.08
   infer_close_range: 0.25
+  infer_after_bundle_start: true
+  infer_min_price: 2
 endings:
   active_days: 30
   delisting_before_days: 30
   delisting_after_days: 1100
   scheme_window_days: 60
-  values: {delisted_voluntary: 1, merged: 1, relisted: 0, delisted_compulsory: 0, liquidated: 0, suspended: 0, unexplained: 0}
+  security_kinds: [equity, unknown]
+  reissue_window_days: 90
+  reissue_price_only_days: 30
+  values: {delisted_voluntary: 1, merged: 1, relisted: 0, reissued: 1, reissued_unvalued: 0, delisted_compulsory: 0, liquidated: 0, suspended: 0, unexplained: 0}
 indices:
   aliases:
     nifty50: ["S&P CNX Nifty", "Nifty 50"]

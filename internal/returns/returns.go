@@ -44,14 +44,16 @@ type Rules struct {
 	MinCheckableFactor float64 // share factors closer to 1 than this (e.g. 1.1) can't be told from a normal day
 	GapDays            int     // calendar days without trading before a return is flagged
 	JumpRatio          float64 // a day's (1 + return) above this or below its inverse, unexplained, is flagged
-	MaxDividendShare   float64 // a dividend above this share of the previous close is treated as unknown
+	MaxDividendShare   float64 // a dividend above this share of the previous close is treated as unknown, unless the open confirms it
 
 	// Inferring splits and bonuses where no notices exist (before NSE's bundle archive).
-	InferBefore     string    // YYYY-MM-DD: only days before this are inferred (pr_bundle.start_date)
+	InferBefore     string    // YYYY-MM-DD: days before this are inferred (pr_bundle.start_date)
+	InferAfter      bool      // also infer later, on days no share-count/scheme/rights notice covers (NSE's bc file misses some splits)
 	InferFactors    []float64 // share factors to look for, e.g. 2 (1:1 bonus, ₹10 → ₹5 split), 5, 10
 	InferMaxOpen    float64   // the open must be below this share of the previous close (e.g. 0.75)
 	InferTolerance  float64   // open × factor must be within this of the previous close (e.g. 0.08 = ±8%)
 	InferCloseRange float64   // and the day's close too, more loosely (e.g. 0.25)
+	InferMinPrice   float64   // previous close at least this (₹): below, one 5-paise tick is too coarse (₹0.10 → ₹0.05 looks like a 1:1 bonus)
 	OpenMinute      int       // market open (IST minute of day): when an inferred action became known
 }
 
@@ -60,10 +62,12 @@ type Summary struct {
 	Securities, Returns                 int
 	Adjustments, ShareFactor, Dividends int
 	DividendUnknown, DividendTooBig     int
+	DividendBigConfirmed                int // dividends above max_dividend_share kept because the ex-date open shows them
 	Confirmed, ExchangeFlag, Mismatch   int
 	Ambiguous, NoPrice, Unadjusted      int
 	Superseded                          int // actions dropped because NSE moved their ex-date
 	Inferred                            int // splits/bonuses found from prices alone (before the bundle archive)
+	InferredAfter                       int // of those, on or after the archive's start (no notice covered the day)
 	SchemeValue                         int // demerger-style schemes treated as value-neutral on the ex-date
 	Gaps, Jumps                         int
 }
@@ -134,11 +138,22 @@ func Build(ctx context.Context, db *sql.DB, r Rules, log func(string, ...any)) (
 	process := func(id int64, prices []priceRow) error {
 		adjs := adjustmentsFor(prices, acts[id], flags[id], r, &sum)
 		if r.InferBefore != "" {
-			inf := inferred(prices, r)
+			var added []adjustment
 			before := len(adjs)
-			adjs = merge(adjs, inf)
-			sum.Inferred += len(adjs) - before
-			sum.Adjustments += len(adjs) - before
+			divs := map[string]float64{} // rupees per share by ex-date, from notices
+			for _, a := range adjs {
+				if a.dividend.Valid {
+					divs[a.exDate] = float64(a.dividend.Int64) / 100
+				}
+			}
+			adjs, added = merge(adjs, inferred(prices, divs, r))
+			sum.Adjustments += len(adjs) - before // a folded one isn't a new row
+			for _, a := range added {
+				sum.Inferred++
+				if a.exDate >= r.InferBefore {
+					sum.InferredAfter++
+				}
+			}
 		}
 		for _, a := range adjs {
 			var unadj any
@@ -373,10 +388,19 @@ func adjustmentsFor(prices []priceRow, acts []action, flags map[string]string, r
 				sum.NoPrice++
 			}
 		}
-		if adj.dividend.Valid && p >= 0 && float64(adj.dividend.Int64)/100 > r.MaxDividendShare*prices[p].close {
-			adj.dividend = sql.NullInt64{}
-			adj.dividendUnknown = true
-			sum.DividendTooBig++
+		if div := float64(adj.dividend.Int64) / 100; adj.dividend.Valid && p >= 0 && div > r.MaxDividendShare*prices[p].close {
+			// Usually a misread (paise, or a percentage of face value). But a company
+			// can pay out most of its value: MAJESCO paid ₹974 on a ₹985.65 close in Dec
+			// 2020 after selling its US business. If the ex-date open is the previous
+			// close minus the dividend (within check_tolerance), the price confirms it.
+			left := (prices[p].close - div) / prices[p].close
+			if t >= 0 && left > 0 && math.Abs(math.Log(prices[t].open/prices[p].close/left)) <= math.Log(1+r.CheckTolerance) {
+				sum.DividendBigConfirmed++
+			} else {
+				adj.dividend = sql.NullInt64{}
+				adj.dividendUnknown = true
+				sum.DividendTooBig++
+			}
 		}
 		if adj.dividend.Valid {
 			sum.Dividends++
@@ -393,7 +417,8 @@ func adjustmentsFor(prices []priceRow, acts []action, flags map[string]string, r
 	return out
 }
 
-// inferred finds splits and bonuses from prices alone, for days before r.InferBefore.
+// inferred finds splits and bonuses from prices alone, for days before r.InferBefore
+// and, with r.InferAfter, for later days too (merge then drops any a notice covers).
 //
 // Why it is safe: NSE's daily price bands (at most 20% for most stocks) mean a stock
 // can't normally open more than 25% below its previous close. When it does, lands
@@ -401,10 +426,20 @@ func adjustmentsFor(prices []priceRow, acts []action, flags map[string]string, r
 // and closes near that level too, a corporate action is the explanation. Dividends
 // can't be inferred this way (too small), so those years carry price-only returns
 // for dividends. Validated against the real notices of 2010 onwards (DECISIONS.md).
-func inferred(prices []priceRow, r Rules) []adjustment {
+//
+// A dividend listed for the same day comes off the previous close first: STAR (Strides)
+// paid ₹500 on an ₹882.30 close in Dec 2013 and opened at ₹351, which is the dividend,
+// not a split.
+func inferred(prices []priceRow, divs map[string]float64, r Rules) []adjustment {
 	var out []adjustment
-	for i := 1; i < len(prices) && prices[i].date < r.InferBefore; i++ {
+	for i := 1; i < len(prices) && (r.InferAfter || prices[i].date < r.InferBefore); i++ {
 		prev, cur := prices[i-1].close, prices[i]
+		if prev < r.InferMinPrice {
+			continue
+		}
+		if d := divs[cur.date]; d > 0 && d < prev {
+			prev -= d
+		}
 		obs := cur.open / prev
 		if obs >= r.InferMaxOpen {
 			continue
@@ -431,24 +466,41 @@ func inferred(prices []priceRow, r Rules) []adjustment {
 	return out
 }
 
-// merge adds inferred adjustments that aren't within inferGuardDays of a notice-based
-// one (the first 2010 bundles list late-2009 ex-dates), keeping date order.
-func merge(notices, inf []adjustment) []adjustment {
-	out := append([]adjustment(nil), notices...)
+// merge adds inferred adjustments that aren't within inferGuardDays of a notice that
+// already explains a price change: a share-count action (applied or not), a scheme or
+// a rights issue. (The first 2010 bundles list late-2009 ex-dates; a split NSE did list
+// must not be counted twice.) A dividend-only notice doesn't block: NSE's bc file can
+// list a stock's dividend and miss its split (SHRIRAMFIN, Jan 2025). An inferred split
+// on the very day of a dividend notice is folded into it, one row per ex-date. added
+// lists the inferred adjustments kept; out stays in date order.
+func merge(notices, inf []adjustment) (out, added []adjustment) {
+	out = append([]adjustment(nil), notices...)
 	for _, a := range inf {
-		clash := false
-		for _, n := range notices {
-			if abs(pit.MustDate(n.exDate).DaysSince(pit.MustDate(a.exDate))) <= inferGuardDays {
+		clash, same := false, -1
+		for i, n := range notices {
+			if n.exDate == a.exDate {
+				same = i
+			}
+			explains := n.shareFactor != 1 || len(n.unadjusted) > 0 || n.status == "mismatch"
+			if explains && abs(pit.MustDate(n.exDate).DaysSince(pit.MustDate(a.exDate))) <= inferGuardDays {
 				clash = true
 				break
 			}
 		}
-		if !clash {
+		switch {
+		case clash:
+		case same >= 0:
+			n := &out[same]
+			n.shareFactor, n.status, n.applied, n.observed, n.source = a.shareFactor, a.status, a.applied, a.observed, a.source
+			n.availableAt = max(n.availableAt, a.availableAt) // the factor is known only from the open
+			added = append(added, *n)
+		default:
 			out = append(out, a)
+			added = append(added, a)
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].exDate < out[j].exDate })
-	return out
+	return out, added
 }
 
 const inferGuardDays = 10

@@ -125,9 +125,17 @@ func ParsePD(body []byte) ([]IndexRow, []Flag, []Bad, error) {
 	return idx, flags, bad, err
 }
 
+// ErrEmpty means a member file has no bytes at all, not even a header. NSE's archive
+// has some (the bc file in PR100122.zip, 10 Jan 2022). It's a day without that file's
+// rows, not a broken bundle.
+var ErrEmpty = errors.New("member file is empty")
+
 // table reads a CSV with the given leading header columns, trims every field and
 // skips empty lines, handing each row and its line number to fn.
 func table(body []byte, header []string, fn func(line int, rec []string) error) ([]Bad, error) {
+	if len(bytes.TrimSpace(body)) == 0 {
+		return nil, ErrEmpty
+	}
 	if !utf8.Valid(body) {
 		var buf bytes.Buffer
 		for _, c := range body {

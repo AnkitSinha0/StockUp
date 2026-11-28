@@ -6,9 +6,16 @@
 //  2. A scheme notice (merger, amalgamation, arrangement) near the last trade: merged.
 //  3. NSE's symbol-change list renames the last symbol after the last trade, and the
 //     new symbol trades later (after a gap too long to be a plain rename): relisted.
-//  4. The company is still on NSE's list of listed equities (same ISIN, or the same
+//  4. A new ISIN of the same issuer (ordinary shares) starts trading soon after:
+//     reissued, typically a consolidation or capital reduction with a trading pause.
+//     It counts as a plain share-count change (value carried over) only when the
+//     price confirms one; otherwise it's reissued_unvalued.
+//  5. The company is still on NSE's list of listed equities (same ISIN, or the same
 //     symbol it still holds) but no longer trades: suspended.
-//  5. Otherwise: unexplained.
+//  6. Otherwise: unexplained.
+//
+// Only stocks are judged (config endings.security_kinds): rights entitlements end by
+// design within weeks, and funds aren't part of the stock universe.
 //
 // The value a holder got is a share of the last close per kind (config endings.values):
 // a voluntary delisting or merger pays about the last price; the rest are assumed to
@@ -20,6 +27,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"math"
 	"sort"
 
 	"github.com/AnkitSinha0/stockup/internal/pit"
@@ -32,12 +40,14 @@ const (
 	Liquidated         = "liquidated"
 	Merged             = "merged"
 	Relisted           = "relisted"
+	Reissued           = "reissued"
+	ReissuedUnvalued   = "reissued_unvalued"
 	Suspended          = "suspended"
 	Unexplained        = "unexplained"
 )
 
 // AllKinds lists every kind (config must give each a value).
-var AllKinds = []string{DelistedVoluntary, DelistedCompulsory, Liquidated, Merged, Relisted, Suspended, Unexplained}
+var AllKinds = []string{DelistedVoluntary, DelistedCompulsory, Liquidated, Merged, Relisted, Reissued, ReissuedUnvalued, Suspended, Unexplained}
 
 // Rules are the thresholds (config endings:).
 type Rules struct {
@@ -45,18 +55,29 @@ type Rules struct {
 	DelistingBeforeDays int                // a delisting dated up to this many days before the last trade still matches
 	DelistingAfterDays  int                // ... or up to this many days after it (suspensions often come first)
 	SchemeWindowDays    int                // a scheme notice within this many days of the last trade
+	SecurityKinds       []string           // security kinds judged (equity, unknown); others are skipped
+	ReissueWindowDays   int                // a same-issuer ISIN starting within this many days: reissued
+	ReissuePriceDays    int                // within this many days, the price alone may confirm the change
 	Values              map[string]float64 // kind → share of the last close a holder got
+
+	// Shared with returns (derived from config returns:, not set in endings:).
+	CheckTolerance float64   // a notice's factor is confirmed if the price ratio is this close
+	Factors        []float64 // plain share-count changes (×2, ×10, ...) the price may show, each way
+	Tolerance      float64   // price-only: open or close this close to a factor
+	CloseRange     float64   // price-only: and both within this
 }
 
 // Summary of a build.
 type Summary struct {
 	Securities int            // with prices
-	Ended      int            // stopped trading
+	Skipped    int            // stopped trading, but not a kind that's judged (rights, funds)
+	Ended      int            // stopped trading and judged
 	ByKind     map[string]int // endings per kind
 }
 
 type held struct {
 	id        int64
+	kind      string // securities.kind
 	lastDate  string
 	lastClose float64
 	lastSym   string
@@ -86,8 +107,16 @@ func Build(ctx context.Context, db *sql.DB, r Rules) (Summary, error) {
 		return sum, err
 	}
 	end := pit.MustDate(newest.String)
+	judged := map[string]bool{}
+	for _, k := range r.SecurityKinds {
+		judged[k] = true
+	}
 	for _, s := range secs {
 		if end.DaysSince(pit.MustDate(s.lastDate)) <= r.ActiveDays {
+			continue
+		}
+		if !judged[s.kind] {
+			sum.Skipped++
 			continue
 		}
 		kind, event, successor, evidence, err := decide(ctx, tx, s, r)
@@ -170,7 +199,12 @@ func decide(ctx context.Context, tx *sql.Tx, s held, r Rules) (kind, event strin
 		return
 	}
 
-	// 4. Still listed but not trading.
+	// 4. Reissued under a new ISIN of the same issuer.
+	if kind, event, successor, evidence, err = reissue(ctx, tx, s, r); err != nil || kind != "" {
+		return
+	}
+
+	// 5. Still listed but not trading.
 	var listedISIN string
 	err = tx.QueryRowContext(ctx, `SELECT isin FROM listed_equities WHERE symbol = ?`, s.lastSym).Scan(&listedISIN)
 	switch {
@@ -182,10 +216,98 @@ func decide(ctx context.Context, tx *sql.Tx, s held, r Rules) (kind, event strin
 	return Unexplained, "", 0, "no delisting, scheme, rename or listing record found", nil
 }
 
+// reissue looks for a later security whose ISIN has the same issuer code (ISIN
+// characters 1–7, e.g. INE754A) and is also ordinary shares (characters 8–9 "01"), and
+// that starts trading within ReissueWindowDays of the last trade. SUBEX → SUBEXLTD
+// (2020) and SEINVEST → SEINV (a 2011 ₹1 → ₹10 consolidation) are real cases: NSE gave
+// the shares a new ISIN and symbol after a pause of two weeks or more, too long for the
+// rename rule.
+//
+// The holder's money carried over only if the new price is the old one times a plain
+// share-count change. That's checked two ways: a split, consolidation or bonus notice
+// dated in the pause whose factor the price confirms (within CheckTolerance), or, for
+// pauses of up to ReissuePriceDays, the price alone matching ×1 or one of Factors
+// either way. Anything else (an insolvency restructuring that cut old holders to 1%,
+// say) is reissued_unvalued. kind is "" when there's no such successor.
+func reissue(ctx context.Context, tx *sql.Tx, s held, r Rules) (kind, event string, successor int64, evidence string, err error) {
+	if len(s.isin) != 12 || s.isin[:3] != "INE" || s.isin[7:9] != "01" {
+		return "", "", 0, "", nil
+	}
+	last := pit.MustDate(s.lastDate)
+	var first string
+	err = tx.QueryRowContext(ctx, `SELECT j.security_id, MIN(p.trade_date) FROM security_identifiers j
+		JOIN prices_daily p ON p.security_id = j.security_id AND p.trade_date > ? AND p.trade_date <= ?
+		WHERE j.kind = 'isin' AND substr(j.value, 1, 7) = ? AND substr(j.value, 8, 2) = '01' AND j.security_id <> ?
+		GROUP BY j.security_id ORDER BY 2, 1 LIMIT 1`,
+		s.lastDate, last.AddDays(r.ReissueWindowDays).String(), s.isin[:7], s.id).Scan(&successor, &first)
+	if err == sql.ErrNoRows {
+		return "", "", 0, "", nil
+	}
+	if err != nil {
+		return
+	}
+	var open, close float64
+	if err = tx.QueryRowContext(ctx, `SELECT open, close FROM prices_daily WHERE security_id = ? AND trade_date = ?
+		ORDER BY raw_file_id DESC LIMIT 1`, successor, first).Scan(&open, &close); err != nil {
+		return
+	}
+	ro, rc := open/s.lastClose, close/s.lastClose
+	pause := pit.MustDate(first).DaysSince(last)
+	what := fmt.Sprintf("same issuer %s trades again from %s after %d days; first open %.2f vs last close %.2f (×%.2f)",
+		s.isin[:7], first, pause, open, s.lastClose, ro)
+
+	// A share-count notice dated in the pause, under either security.
+	rows, err := tx.QueryContext(ctx, `SELECT n.purpose, a.kind, a.from_fv_paise, a.to_fv_paise, a.new_shares, a.held_shares
+		FROM corp_notices n JOIN corp_actions a USING (notice_id)
+		WHERE n.security_id IN (?, ?) AND n.ex_date > ? AND n.ex_date <= ? AND a.kind IN ('split', 'consolidation', 'bonus')
+		ORDER BY n.ex_date`, s.id, successor, s.lastDate, first)
+	if err != nil {
+		return
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var purpose, k string
+		var from, to, nw, hd sql.NullInt64
+		if err = rows.Scan(&purpose, &k, &from, &to, &nw, &hd); err != nil {
+			return
+		}
+		var f float64
+		switch {
+		case k == "bonus" && nw.Valid && hd.Valid:
+			f = float64(hd.Int64) / float64(hd.Int64+nw.Int64)
+		case from.Valid && to.Valid:
+			f = float64(to.Int64) / float64(from.Int64)
+		default:
+			continue
+		}
+		if near(ro, f, r.CheckTolerance) {
+			return Reissued, first, successor, fmt.Sprintf("%s; notice %q (price ×%.2f) confirmed", what, purpose, f), nil
+		}
+	}
+	if err = rows.Err(); err != nil {
+		return
+	}
+
+	if pause <= r.ReissuePriceDays {
+		for _, f := range append([]float64{1}, r.Factors...) {
+			for _, g := range []float64{f, 1 / f} {
+				if (near(ro, g, r.Tolerance) || near(rc, g, r.Tolerance)) && near(ro, g, r.CloseRange) && near(rc, g, r.CloseRange) {
+					return Reissued, first, successor, fmt.Sprintf("%s; price matches a plain ×%.2f change", what, g), nil
+				}
+			}
+		}
+	}
+	return ReissuedUnvalued, first, successor, what + "; no plain share-count change fits", nil
+}
+
+// near reports whether x is within tol (a share) of want.
+func near(x, want, tol float64) bool { return math.Abs(x/want-1) <= tol }
+
 func load(ctx context.Context, db *sql.DB) ([]held, error) {
-	rows, err := db.QueryContext(ctx, `SELECT p.security_id, p.trade_date, p.close FROM prices_daily p
+	rows, err := db.QueryContext(ctx, `SELECT p.security_id, s.kind, p.trade_date, p.close FROM prices_daily p
 		JOIN (SELECT security_id, MAX(trade_date) d FROM prices_daily GROUP BY security_id) m
 		  ON m.security_id = p.security_id AND m.d = p.trade_date
+		JOIN securities s ON s.security_id = p.security_id
 		ORDER BY p.security_id, p.raw_file_id`)
 	if err != nil {
 		return nil, err
@@ -193,7 +315,7 @@ func load(ctx context.Context, db *sql.DB) ([]held, error) {
 	byID := map[int64]*held{}
 	for rows.Next() {
 		s := &held{}
-		if err := rows.Scan(&s.id, &s.lastDate, &s.lastClose); err != nil {
+		if err := rows.Scan(&s.id, &s.kind, &s.lastDate, &s.lastClose); err != nil {
 			rows.Close()
 			return nil, err
 		}

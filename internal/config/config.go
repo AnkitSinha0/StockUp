@@ -111,6 +111,9 @@ type fileEndings struct {
 	DelistingBeforeDays *int               `yaml:"delisting_before_days"`
 	DelistingAfterDays  *int               `yaml:"delisting_after_days"`
 	SchemeWindowDays    *int               `yaml:"scheme_window_days"`
+	SecurityKinds       []string           `yaml:"security_kinds"`
+	ReissueWindowDays   *int               `yaml:"reissue_window_days"`
+	ReissuePriceDays    *int               `yaml:"reissue_price_only_days"`
 	Values              map[string]float64 `yaml:"values"`
 }
 type fileReturns struct {
@@ -123,6 +126,8 @@ type fileReturns struct {
 	InferMaxOpen       *float64  `yaml:"infer_max_open"`
 	InferTolerance     *float64  `yaml:"infer_tolerance"`
 	InferCloseRange    *float64  `yaml:"infer_close_range"`
+	InferAfter         *bool     `yaml:"infer_after_bundle_start"`
+	InferMinPrice      *float64  `yaml:"infer_min_price"`
 }
 type fileIndices struct {
 	Aliases map[string][]string `yaml:"aliases"`
@@ -274,6 +279,12 @@ func parse(raw []byte, abs string) (*Config, error) {
 		c.Returns.InferMaxOpen = share(f.Returns.InferMaxOpen, "returns.infer_max_open", 0, 1)
 		c.Returns.InferTolerance = share(f.Returns.InferTolerance, "returns.infer_tolerance", 0, 1)
 		c.Returns.InferCloseRange = share(f.Returns.InferCloseRange, "returns.infer_close_range", 0, 1)
+		c.Returns.InferMinPrice = share(f.Returns.InferMinPrice, "returns.infer_min_price", 0, 1000)
+		if f.Returns.InferAfter == nil {
+			bad("returns.infer_after_bundle_start: missing (true or false)")
+		} else {
+			c.Returns.InferAfter = *f.Returns.InferAfter
+		}
 		if len(f.Returns.InferFactors) == 0 {
 			bad("returns.infer_factors: missing or empty")
 		}
@@ -300,6 +311,22 @@ func parse(raw []byte, abs string) (*Config, error) {
 			c.Endings.DelistingAfterDays = *v
 		}
 		c.Endings.SchemeWindowDays = days(f.Endings.SchemeWindowDays, "endings.scheme_window_days", bad)
+		if len(f.Endings.SecurityKinds) == 0 {
+			bad("endings.security_kinds: missing or empty")
+		}
+		for _, k := range f.Endings.SecurityKinds {
+			switch k {
+			case "equity", "rights", "fund", "partly_paid", "other", "unknown":
+				c.Endings.SecurityKinds = append(c.Endings.SecurityKinds, k)
+			default:
+				bad("endings.security_kinds: %q is not a security kind", k)
+			}
+		}
+		c.Endings.ReissueWindowDays = days(f.Endings.ReissueWindowDays, "endings.reissue_window_days", bad)
+		c.Endings.ReissuePriceDays = days(f.Endings.ReissuePriceDays, "endings.reissue_price_only_days", bad)
+		if c.Endings.ReissuePriceDays > c.Endings.ReissueWindowDays {
+			bad("endings.reissue_price_only_days: %d is longer than reissue_window_days %d", c.Endings.ReissuePriceDays, c.Endings.ReissueWindowDays)
+		}
 		c.Endings.Values = map[string]float64{}
 		for _, k := range endings.AllKinds {
 			v, ok := f.Endings.Values[k]
@@ -406,6 +433,12 @@ func parse(raw []byte, abs string) (*Config, error) {
 	// archive, and an inferred action is known from the market open.
 	c.Returns.InferBefore = c.Bundle.StartDate.String()
 	c.Returns.OpenMinute = c.Market.OpenMinute
+	// A reissued security's price is checked with the same tests as a split on its
+	// ex-date (with a notice) or an inferred one (price only).
+	c.Endings.CheckTolerance = c.Returns.CheckTolerance
+	c.Endings.Factors = c.Returns.InferFactors
+	c.Endings.Tolerance = c.Returns.InferTolerance
+	c.Endings.CloseRange = c.Returns.InferCloseRange
 	return c, nil
 }
 

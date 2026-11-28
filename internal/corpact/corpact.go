@@ -31,7 +31,11 @@ import (
 )
 
 // ParserVersion changes whenever Parse's output changes for some input.
-const ParserVersion = 1
+// 2: "CONSOLIDATION-RS5 TO RS10" (with a hyphen) is understood.
+// 3: splits without "RS", SPDV/SPLDV/INTDV dividends with "&" amounts, "BONUS ISSUE",
+// bonuses in debt or preference shares as schemes, "CAP RED" as a scheme.
+// 4: "SUB DIV FRM RS 10 TO RS 2" is a split (it was read as a dividend).
+const ParserVersion = 4
 
 // Kind of action.
 type Kind string
@@ -64,23 +68,42 @@ type Parsed struct {
 }
 
 var (
-	num = `(\d+(?:\.\d+)?)`
-	rs  = `R[SE]\s*\.?\s*`
+	num   = `(\d+(?:\.\d+)?)`
+	rs    = `R[SE]\s*[.-]?\s*` // "RS.2", "RE 1", "RS-525"
+	rsOpt = `(?:` + rs + `)?`
+	from  = `(?:(?:FRM|FROM|FR)\s*-?\s*)?`
 	// Face value split, e.g. "FV SPLIT RS.10 TO RS.2", "FV SPL-RS10TORE1", "FVSPLT FRM RS 10 TO RS 2",
-	// "SPL RS10TORE1" (after an INT DIV part).
-	// Typos seen in real files are accepted too: "FV-SPTLRS10TORS2".
-	splitRe = regexp.MustCompile(`(?:FV\s*-?\s*SP(?:LIT|LT|TL|L)?|SPLIT|SPLT|SPL)\s*-?\s*(?:FRM\s*|FROM\s*)?` + rs + num + `\s*TO\s*` + rs + num)
-	consRe  = regexp.MustCompile(`CONSOLIDAT\w*\s*(?:FRM\s*|FROM\s*)?` + rs + num + `\s*TO\s*` + rs + num)
+	// "SPL RS10TORE1" (after an INT DIV part). The rupee sign is often left out on one
+	// side or both ("FV SPLT FRM RS 10 TO 1", "FVSPLIT10TO2", "FV SPL 10 TO 2").
+	// Typos seen in real files are accepted too: "FV-SPTLRS10TORS2", "STK SPT10 TO1", "FVS RS.5TORE.1".
+	// "SUB DIV FRM RS 10 TO RS 2" (sub-division) is a split too, not a dividend.
+	splitRe = regexp.MustCompile(`(?:FV\s*-?\s*SP(?:LIT|LT|TL|L|T)?|FVS|STK\s*SPT|SUB\s*-?\s*DIV\w*|SPLIT|SPLT|SPL)\s*-?\s*` + from + rsOpt + num + `\s*TO\s*` + rsOpt + num)
+	// "CONSOLIDATION RE1 TO RS10", "CONSOLIDATION-RS5 TO RS10", "CNSLDATNRE1 TO RS10".
+	consRe = regexp.MustCompile(`(?:CONSOLIDAT\w*|CNSLDATN)\s*-?\s*` + from + rsOpt + num + `\s*TO\s*` + rsOpt + num)
 	// "BONS1:1" (a real typo) as well as BON / BONUS.
-	// "BONUS @ 1:1" and "BONUS: 1:4" too.
-	bonusRe = regexp.MustCompile(`\bBON(?:US|S)?[\s@:-]*(\d+)\s*:\s*(\d+)\b`)
-	// "BONUS 1 DVR : 10 EQ SHARE": a bonus in a different class of share.
-	otherClassBonusRe = regexp.MustCompile(`\bBON(?:US)?\s*\d+\s*[A-Z]+\s*:\s*\d+`)
+	// "BONUS @ 1:1", "BONUS: 1:4" and "BONUS ISSUE 1 : 1" too.
+	bonusRe = regexp.MustCompile(`\bBON(?:US|S)?(?:\s*ISSUE)?[\s@:-]*(\d+)\s*:\s*(\d+)\b`)
+	// A bonus in a different class of share or in debt: "BONUS 1 DVR : 10 EQ SHARE",
+	// "BON DEB 1:1", "SCH AGMT-BONUS NCRPS 4:1" (preference shares). Not more ordinary
+	// shares, so it's handled like a scheme.
+	otherClassBonusRe = regexp.MustCompile(`\bBON(?:US)?\s*(?:\d+\s*[A-Z]+\s*:\s*\d+|DEB|NCRPS|PREF)`)
 	rightsRe          = regexp.MustCompile(`\b(?:RIGHTS?|RHTS?|RH)[\s@-]*(?:EQ\s*)?(\d+)\s*:\s*(\d+)`)
 	premRe            = regexp.MustCompile(`@\s*PRE?M\s*(?:` + rs + `)?` + num)
 	atParRe           = regexp.MustCompile(`\bAT PAR\b`)
-	// DIV anywhere ("2DINTDIV", "DIVRS.2.50") or DV- ("DV-FIN 7.5+SPL 7.5").
-	divRe = regexp.MustCompile(`DIV|\bDV-`)
+	// DIV anywhere ("2DINTDIV", "DIVRS.2.50"), DV in its short forms ("DV-FIN 7.5+SPL 7.5",
+	// "SPDV - RS 10 & 15", "SPLDV RS 35", "INTDV", a bare "DV"), "DI-RS 5 PER SHARE".
+	divRe = regexp.MustCompile(`DIV|DV\b|DV\s*-|DV\s*R[SE]|SPDV|SPLDV|INTDV|\bDI-R[SE]`)
+	// A part that is only an amount after INT/FIN/SPL, split off a DIV part by "/":
+	// "INT RS 5 PER SHARE", "INT-RS 0.40", "FIN RS 18+SPL RS 25", "SPL-2.50". (A split
+	// such as "SPL RS10TORE1" is matched before this.)
+	divAmountOnlyRe = regexp.MustCompile(`^(?:INT|FIN|SPL|SP)\b[\s.-]*` + rsOpt + `\d`)
+	// "& 15" in "SPDV - RS 10 & 15": a second amount without its rupee sign.
+	ampAmountRe = regexp.MustCompile(`&\s*` + num)
+	// A part that is nothing but an amount: the second dividend amount when "/" also
+	// separates the amounts ("AGM/DV/SPDV RS 3.75/1.25", "SPDV/DIVRS-525/160 PR SH").
+	amountOnlyRe = regexp.MustCompile(`^` + rsOpt + num + `(?:\s*(?:PR|PER)\s*SH\w*)?$`)
+	// "PER SHARE" and its abbreviations, left over after a split ("TO RS2PERSH").
+	perShareRe = regexp.MustCompile(`(?:PR|PER)\s*SH\w*`)
 	// Meetings and other notices without money: ignored when no other rule matched.
 	meetingRe = regexp.MustCompile(`MEETING|\bAGM\b|\bEGM\b|ELE?CTI?O?N|ELCTN|DIRECTOR|\bDIRS?\b|BOOK CLOS|CLOSURE|POSTAL BALLOT|CANCEL`)
 	amountRe  = regexp.MustCompile(rs + num)
@@ -88,7 +111,7 @@ var (
 	// closing \b keeps ordinals out: in "2ND INT DIV" the 2 is followed by a letter.
 	bareAmountRe = regexp.MustCompile(`(?:DIV|FIN|INT|SPL|SP)\s*[-.]?\s*` + num + `\b`)
 	percentRe    = regexp.MustCompile(num + `\s*%`)
-	schemeRe     = regexp.MustCompile(`SCHEME|SCHM|SCH OF|ARRANG|AMALGAM|DEMERG|MERGER|CAPITAL REDUCTION|REDUCTION OF CAPITAL`)
+	schemeRe     = regexp.MustCompile(`SCHEME|SCHM|SCH OF|ARRANG|AMALGAM|DEMERG|MERGER|CAPITAL REDUCTION|REDUCTION OF CAPITAL|\bCAP\s*REDU?C?T?N?\b`)
 	// Not economic: meetings, book closures, director elections, cancellations.
 	ignoreRe = regexp.MustCompile(`^(?:AGM|EGM|ANNUAL GENERAL MEETINGS?|ANNUAL BOOK CLOSURE|ANNUAL CLOSURE|ANN BOOK CLSR|BOOK CLOSURE.*|ELECT\w*\s*-?\s*DIR\w*|EXTRA ORDINARY GENERAL MEETING|GENERAL MEETING|POSTAL BALLOT)$`)
 )
@@ -103,12 +126,34 @@ func Parse(purpose string) Parsed {
 		if part == "" || ignoreRe.MatchString(part) {
 			continue
 		}
+		if m := amountOnlyRe.FindStringSubmatch(part); m != nil && len(out.Actions) > 0 && out.Actions[len(out.Actions)-1].Kind == Dividend {
+			if v, err := money.ParseRupees(m[1]); err == nil && v > 0 {
+				out.Actions = append(out.Actions, Action{Kind: Dividend, Amount: &v, Part: part})
+				continue
+			}
+		}
 		acts, ok := parsePart(part)
 		if !ok {
 			out.Unparsed = append(out.Unparsed, part)
 			continue
 		}
 		out.Actions = append(out.Actions, acts...)
+	}
+	// "AGM/DIV/SPDV - RS 10 & 15": the bare "DIV" is only the label for the amounts in
+	// the next part. When some dividend part states an amount, amount-less dividend
+	// parts are labels, not a second dividend of unknown size.
+	known := false
+	for _, a := range out.Actions {
+		known = known || (a.Kind == Dividend && a.Amount != nil)
+	}
+	if known {
+		kept := out.Actions[:0]
+		for _, a := range out.Actions {
+			if a.Kind != Dividend || a.Amount != nil {
+				kept = append(kept, a)
+			}
+		}
+		out.Actions = kept
 	}
 	return out
 }
@@ -167,14 +212,14 @@ func parsePart(p string) ([]Action, bool) {
 	if schemeRe.MatchString(p) {
 		return append(acts, Action{Kind: Scheme, Part: p}), true
 	}
-	if divRe.MatchString(p) {
+	if divRe.MatchString(p) || (len(acts) == 0 && divAmountOnlyRe.MatchString(p)) {
 		a := Action{Kind: Dividend, Part: p}
 		if amt, ok := dividendAmount(p); ok {
 			a.Amount = &amt
 		}
 		return append(acts, a), true
 	}
-	if len(acts) > 0 && strings.TrimSpace(p) == "" {
+	if len(acts) > 0 && strings.TrimSpace(perShareRe.ReplaceAllString(p, "")) == "" {
 		return acts, true
 	}
 	if len(acts) == 0 && meetingRe.MatchString(p) {
@@ -206,6 +251,8 @@ func dividendAmount(p string) (money.Paise, bool) {
 		return true
 	}
 	if ms := amountRe.FindAllStringSubmatch(p, -1); ms != nil {
+		// "& 15" after "RS 10" is a second amount (regular plus special dividend).
+		ms = append(ms, ampAmountRe.FindAllStringSubmatch(p, -1)...)
 		for _, m := range ms {
 			if !add(m[1]) {
 				return 0, false

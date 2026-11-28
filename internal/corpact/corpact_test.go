@@ -62,6 +62,8 @@ func TestParseRealPurposes(t *testing.T) {
 		"BONUS 1: 2":                 "bonus 1:2",
 		"BON1:1/FV SPL RS.10TORE.1":  "bonus 1:1 | split 10.00>1.00",
 		"CONSOLIDATION RE1 TO RS10":  "consolidation 1.00>10.00",
+		"CONSOLIDATION-RS5 TO RS10":  "consolidation 5.00>10.00", // PALREDTECH 2016
+		"CONSOLIDATION-RE1 TO RS10":  "consolidation 1.00>10.00", // SIGNET 2018
 		"DIV- FIN RS.3.50+SPL RS.2":  "div 5.50",
 		"DIV-INT RE 2.5+SPL RE 2.5":  "div 5.00",
 		"AGM/DIV-FIN 8.75+SPL 0.75":  "div 9.50",
@@ -112,6 +114,61 @@ func TestParseRealPurposes(t *testing.T) {
 		"EXTR-ORDNRY GNRL MEETING":   "",
 		"FV-SPTLRS10TORS2":           "split 10.00>2.00",
 		"RIGHTS- 1NCD&2WRNTS:8EQSH":  "?RIGHTS- 1NCD&2WRNTS:8EQSH",
+	}
+	for in, want := range cases {
+		if got := describe(Parse(in)); got != want {
+			t.Errorf("%-28q → %q, want %q", in, got, want)
+		}
+	}
+}
+
+// Real purpose texts that parser version 2 left (partly) unparsed, from the full
+// 2010–2026 bc download.
+func TestParseShortForms(t *testing.T) {
+	cases := map[string]string{
+		// Splits and consolidations without the rupee sign, and other spellings.
+		"BONUS1:2/FVSPLIT10TO2":     "bonus 1:2 | split 10.00>2.00",
+		"BONUS 1:1/FV SPL 10 TO 2":  "bonus 1:1 | split 10.00>2.00",
+		"BONUS 1:1/SPLIT RS10 TO 2": "bonus 1:1 | split 10.00>2.00",
+		"FV SPLT FRM RS 10 TO 1":    "split 10.00>1.00",
+		"AGM/DIVRS10/STK SPT10 TO1": "div 10.00 | split 10.00>1.00",
+		"BONUS 2:1/FVS RS.5TORE.1":  "bonus 2:1 | split 5.00>1.00",
+		"FV SPLT FR RS100 TO RS10":  "split 100.00>10.00",
+		"FV SPLT-FRM-RS 10 TO RS 5": "split 10.00>5.00",
+		"FVSPLT RS100 TO RS2PERSH":  "split 100.00>2.00",
+		"CNSLDATNRE1 TO RS10":       "consolidation 1.00>10.00",
+		"CNSLDATN RE 1 TO RS 10":    "consolidation 1.00>10.00",
+		"SUB DIV FRM RS 10 TO RS 2": "split 10.00>2.00", // LAOPALA 2014; once read as a dividend
+		// Truncated by NSE's 25-character field: no target face value, so not guessed.
+		"FV SPLT FRM RS 115.95 TO": "?FV SPLT FRM RS 115.95 TO",
+		"FV SPLIT FROM RS10 TO RS": "?FV SPLIT FROM RS10 TO RS",
+		// Bonuses: ordinary shares, or another instrument (handled as a scheme).
+		"BONUS ISSUE 1 : 1":        "bonus 1:1",
+		"AGM/DIV-RS3/BON DEB 1:1":  "div 3.00 | scheme",
+		"SCH AGMT-BONUS NCRPS 4:1": "scheme",
+		"BONUS NCRPS1:116":         "scheme",
+		// Capital reductions.
+		"CAP RED RS 10 TO RS 2":     "scheme",
+		"SCHM OF ARRNGMT/CAP REDTN": "scheme | scheme",
+		// Dividends in short forms; "&" and "/" separate a regular and a special amount,
+		// and a bare DIV/DV label next to them is not a second, unknown dividend.
+		"INTDV/SPDV - RS 10 & 15":   "div 25.00",
+		"INTDV/SPDV RS 2.25 &2.25":  "div 4.50",
+		"AGM/DIV/SPDV RS 3 & RE 1":  "div 4.00",
+		"DIV/SPLDV RS 180 &RS 145":  "div 325.00",
+		"INTDVSPDVRS 7.50 & 86.50":  "div 94.00",
+		"AGM/DV/SPDV RS 3.75/1.25":  "div 3.75 | div 1.25",
+		"DV/SPDV RS 8.35/RS 3.35":   "div 8.35 | div 3.35",
+		"SPDV/DIVRS-525/160 PR SH":  "div 525.00 | div 160.00",
+		"AGM/SPDV/DIV- RS 8 & 20":   "div 28.00",
+		"AGM/DIV/SPDV - RS 2.50 &":  "div 2.50",
+		"AGM/DI-RS 5 PER SHARE":     "div 5.00",
+		"INT RS 5/- PER SHARE":      "div 5.00",
+		"INT-RS 0.40/SPL-RS 0.60":   "div 0.40 | div 0.60",
+		"INT DIV-RS 2/SPL-RS 18":    "div 2.00 | div 18.00",
+		"FIN RS 18+SPL RS 25":       "div 43.00",
+		"AGM/DIV-FIN 2.50/SPL-2.50": "div 2.50 | div 2.50",
+		"INTDV":                     "div ?",
 	}
 	for in, want := range cases {
 		if got := describe(Parse(in)); got != want {

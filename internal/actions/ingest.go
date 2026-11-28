@@ -41,7 +41,8 @@ type Result struct {
 	IndexRows   int
 	Flags       int
 	Bad         int
-	Unparsed    int // new notices with a part no rule understood
+	Unparsed    int      // new notices with a part no rule understood
+	Empty       []string // members that were 0-byte files (bc, pd)
 	Estimated   bool
 	AvailableAt time.Time
 }
@@ -84,7 +85,11 @@ func (in *Ingester) Ingest(ctx context.Context, rawFileID int64, b *bundle.Bundl
 		return res, err
 	}
 	notices, bad, err := bundle.ParseBC(bc)
-	if err != nil {
+	if errors.Is(err, bundle.ErrEmpty) {
+		// No notices this day. Each notice is repeated on the days around its ex-date,
+		// so at worst one is first seen a day later.
+		res.Empty = append(res.Empty, string(bundle.CorporateActions))
+	} else if err != nil {
 		return res, fmt.Errorf("%s bc: %w", day, err)
 	}
 	res.Bad += len(bad)
@@ -123,7 +128,9 @@ func (in *Ingester) Ingest(ctx context.Context, rawFileID int64, b *bundle.Bundl
 		return res, err
 	}
 	idx, flags, bad, err := bundle.ParsePD(pd)
-	if err != nil {
+	if errors.Is(err, bundle.ErrEmpty) {
+		res.Empty = append(res.Empty, string(bundle.PriceData))
+	} else if err != nil {
 		return res, fmt.Errorf("%s pd: %w", day, err)
 	}
 	res.Bad += len(bad)
@@ -196,6 +203,19 @@ func (in *Ingester) addNotice(ctx context.Context, tx *sql.Tx, nt bundle.Notice,
 		return 0, err
 	}
 	res.NewNotices++
+	unparsed, err := writeActions(ctx, tx, nid, purpose)
+	if err != nil {
+		return 0, err
+	}
+	if unparsed {
+		res.Unparsed++
+	}
+	return nid, nil
+}
+
+// writeActions parses a notice's purpose text into corp_actions rows. unparsed is true
+// when some part of it matched no rule (kept as an 'unparsed' row).
+func writeActions(ctx context.Context, tx *sql.Tx, nid int64, purpose string) (unparsed bool, err error) {
 	p := corpact.Parse(purpose)
 	seq := 0
 	for _, a := range p.Actions {
@@ -204,20 +224,75 @@ func (in *Ingester) addNotice(ctx context.Context, tx *sql.Tx, nt bundle.Notice,
 			from_fv_paise, to_fv_paise, premium_paise, part, parser_version) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			nid, seq, string(a.Kind), paise(a.Amount), count(a.New), count(a.Held), fv(int64(a.FromFV)), fv(int64(a.ToFV)),
 			paise(a.Premium), a.Part, corpact.ParserVersion); err != nil {
-			return 0, err
+			return false, err
 		}
 	}
 	for _, u := range p.Unparsed {
 		seq++
 		if _, err := tx.ExecContext(ctx, `INSERT INTO corp_actions(notice_id, seq, kind, part, parser_version) VALUES (?, ?, 'unparsed', ?, ?)`,
 			nid, seq, u, corpact.ParserVersion); err != nil {
-			return 0, err
+			return false, err
 		}
 	}
-	if len(p.Unparsed) > 0 {
-		res.Unparsed++
+	return len(p.Unparsed) > 0, nil
+}
+
+// Reparse rewrites every notice's actions from its stored purpose text when the
+// stored rows come from an older corpact parser. A parser fix then reaches all past
+// notices without re-reading a single bundle. It returns the number of notices
+// re-parsed (0 when everything is current).
+func (in *Ingester) Reparse(ctx context.Context) (notices, unparsed int, err error) {
+	var oldest sql.NullInt64
+	if err := in.DB.QueryRowContext(ctx, `SELECT MIN(parser_version) FROM corp_actions`).Scan(&oldest); err != nil {
+		return 0, 0, err
 	}
-	return nid, nil
+	if !oldest.Valid || oldest.Int64 >= corpact.ParserVersion {
+		return 0, 0, nil
+	}
+	tx, err := in.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, 0, err
+	}
+	defer func() {
+		if err != nil {
+			_ = tx.Rollback()
+		}
+	}()
+	if _, err = tx.ExecContext(ctx, `DELETE FROM corp_actions`); err != nil {
+		return 0, 0, err
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT notice_id, purpose FROM corp_notices ORDER BY notice_id`)
+	if err != nil {
+		return 0, 0, err
+	}
+	type notice struct {
+		id      int64
+		purpose string
+	}
+	var all []notice
+	for rows.Next() {
+		var n notice
+		if err = rows.Scan(&n.id, &n.purpose); err != nil {
+			rows.Close()
+			return 0, 0, err
+		}
+		all = append(all, n)
+	}
+	rows.Close()
+	if err = rows.Err(); err != nil {
+		return 0, 0, err
+	}
+	for _, n := range all {
+		u, werr := writeActions(ctx, tx, n.id, n.purpose)
+		if werr != nil {
+			err = werr
+			return 0, 0, err
+		}
+		if u {
+			unparsed++
+		}
+	}
+	return len(all), unparsed, tx.Commit()
 }
 
 // availability: the bc file's zip time when believable (from the close to 5 days

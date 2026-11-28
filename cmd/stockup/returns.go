@@ -119,7 +119,8 @@ func endingsBuild(args []string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Printf("%d securities with prices, %d stopped trading:\n", s.Securities, s.Ended)
+	fmt.Printf("%d securities with prices; %d stocks stopped trading (%d other securities that stopped, such as rights entitlements and funds, not judged):\n",
+		s.Securities, s.Ended, s.Skipped)
 	for _, k := range endings.AllKinds {
 		fmt.Printf("  %-20s %5d   holder gets %.0f%% of the last price\n", k, s.ByKind[k], 100*c.Endings.Values[k])
 	}
@@ -141,13 +142,14 @@ func returnsBuild(args []string) error {
 		return err
 	}
 	fmt.Printf("built in %s\n", time.Since(started).Round(time.Second))
-	fmt.Printf("adjustments: %d ex-dates (%d with a dividend amount, %d dividends of unknown amount, %d 'dividends' too big to be rupees)\n",
-		s.Adjustments, s.Dividends, s.DividendUnknown, s.DividendTooBig)
+	fmt.Printf("adjustments: %d ex-dates (%d with a dividend amount, %d dividends of unknown amount, %d 'dividends' too big to be rupees, %d very large dividends confirmed by the open)\n",
+		s.Adjustments, s.Dividends, s.DividendUnknown, s.DividendTooBig, s.DividendBigConfirmed)
 	fmt.Printf("  share-count actions from notices: %d — confirmed by price %d, by NSE's ex-bonus flag %d, mismatch (not applied) %d, too small to check %d, no price nearby %d\n",
 		s.ShareFactor, s.Confirmed, s.ExchangeFlag, s.Mismatch, s.Ambiguous, s.NoPrice)
 	fmt.Printf("  notices dropped because NSE moved their ex-date: %d\n", s.Superseded)
 	fmt.Printf("  demergers treated as value-neutral: %d; still not adjusted for (rights, other schemes): %d\n", s.SchemeValue, s.Unadjusted)
-	fmt.Printf("  splits/bonuses inferred from prices before %s: %d\n", c.Returns.InferBefore, s.Inferred)
+	fmt.Printf("  splits/bonuses inferred from prices: %d before %s, %d later on days no notice covered\n",
+		s.Inferred-s.InferredAfter, c.Returns.InferBefore, s.InferredAfter)
 	fmt.Printf("returns: %d over %d securities; %d after a long gap, %d unexplained big moves\n", s.Returns, s.Securities, s.Gaps, s.Jumps)
 	return nil
 }

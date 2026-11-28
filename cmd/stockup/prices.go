@@ -163,10 +163,17 @@ func ingestBundles(ctx context.Context, c *config.Config, db *sql.DB) error {
 	}
 	in := &actions.Ingester{DB: db, Series: series, CloseMinute: c.Market.CloseMinute}
 	started := time.Now()
+	n, unparsed, err := in.Reparse(ctx)
+	if err != nil {
+		return err
+	}
+	if n > 0 {
+		fmt.Printf("re-parsed %d stored notice(s) with the current parser: %d with unparsed text, %s\n", n, unparsed, time.Since(started).Round(time.Second))
+	}
 	sum, err := in.IngestPending(ctx, &raw.Store{Dir: c.Paths.RawDir(), DB: db},
 		func(format string, a ...any) { fmt.Printf(format+"\n", a...) })
-	fmt.Printf("ingested %d bundle(s): %d new notice(s) (%d not matched to a stock, %d with unparsed text), %d index row(s), %d ex-date flag(s), %d bad row(s), %d estimated publish time(s), %s\n",
-		sum.Bundles, sum.NewNotices, sum.Unresolved, sum.Unparsed, sum.IndexRows, sum.Flags, sum.Bad, sum.Estimated, time.Since(started).Round(time.Second))
+	fmt.Printf("ingested %d bundle(s): %d new notice(s) (%d not matched to a stock, %d with unparsed text), %d index row(s), %d ex-date flag(s), %d bad row(s), %d estimated publish time(s), %d empty member file(s), %s\n",
+		sum.Bundles, sum.NewNotices, sum.Unresolved, sum.Unparsed, sum.IndexRows, sum.Flags, sum.Bad, sum.Estimated, sum.EmptyMembers, time.Since(started).Round(time.Second))
 	return err
 }
 

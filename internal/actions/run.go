@@ -3,6 +3,7 @@ package actions
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/AnkitSinha0/stockup/internal/bundle"
 	"github.com/AnkitSinha0/stockup/internal/bundlesync"
@@ -13,6 +14,7 @@ import (
 // Summary of one IngestPending run.
 type Summary struct {
 	Bundles, Notices, NewNotices, Unresolved, Unparsed, IndexRows, Flags, Bad, Estimated int
+	EmptyMembers                                                                         int // 0-byte bc/pd files
 }
 
 // IngestPending ingests every downloaded bundle not ingested yet, oldest first, reading
@@ -74,10 +76,14 @@ func (in *Ingester) IngestPending(ctx context.Context, rs *raw.Store, log func(s
 		if res.Estimated {
 			sum.Estimated++
 		}
-		if log != nil && (res.Unparsed > 0 || res.Bad > 0 || res.Estimated) {
+		sum.EmptyMembers += len(res.Empty)
+		if log != nil && (res.Unparsed > 0 || res.Bad > 0 || res.Estimated || len(res.Empty) > 0) {
 			note := ""
 			if res.Estimated {
 				note = " (publish time estimated)"
+			}
+			if len(res.Empty) > 0 {
+				note += fmt.Sprintf(" (empty file: %s)", strings.Join(res.Empty, ", "))
 			}
 			log("%s  %d new notice(s), %d unparsed, %d bad row(s)%s", d, res.NewNotices, res.Unparsed, res.Bad, note)
 		}

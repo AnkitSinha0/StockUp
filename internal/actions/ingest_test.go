@@ -12,6 +12,7 @@ import (
 
 	"github.com/AnkitSinha0/stockup/internal/bhav"
 	"github.com/AnkitSinha0/stockup/internal/bundle"
+	"github.com/AnkitSinha0/stockup/internal/corpact"
 	"github.com/AnkitSinha0/stockup/internal/pit"
 	"github.com/AnkitSinha0/stockup/internal/security"
 	"github.com/AnkitSinha0/stockup/internal/store"
@@ -56,7 +57,11 @@ func (e *env) ingest(day string, mod time.Time, bc, pd string) Result {
 	d := pit.MustDate(day)
 	var buf bytes.Buffer
 	zw := zip.NewWriter(&buf)
-	for name, body := range map[string]string{"Bc" + bhav.URL("{DD}{MM}{YY}", d) + ".csv": bcHeader + bc, "Pd" + bhav.URL("{DD}{MM}{YY}", d) + ".csv": pdHeader + pd} {
+	bcBody := bcHeader + bc
+	if bc == emptyFile {
+		bcBody = ""
+	}
+	for name, body := range map[string]string{"Bc" + bhav.URL("{DD}{MM}{YY}", d) + ".csv": bcBody, "Pd" + bhav.URL("{DD}{MM}{YY}", d) + ".csv": pdHeader + pd} {
 		w, _ := zw.CreateHeader(&zip.FileHeader{Name: name, Modified: mod})
 		w.Write([]byte(body))
 	}
@@ -113,6 +118,44 @@ func TestNoticeFirstSeenAndActions(t *testing.T) {
 	e.db.QueryRow(`SELECT flag FROM ex_flags WHERE security_id = ? AND trade_date = '2018-05-31'`, int64(e.tcs)).Scan(&flag)
 	if flag != "XDB" {
 		t.Errorf("flag = %q", flag)
+	}
+}
+
+// Rows written by an older parser are rewritten from the stored purpose text; current
+// rows are left alone.
+func TestReparseAfterParserChange(t *testing.T) {
+	e := setup(t)
+	e.ingest("2016-04-20", time.Date(2016, 4, 20, 17, 0, 0, 0, pit.IST),
+		"EQ,TCS,Tata Consultancy Serv Ltd, , , ,26/04/2016, , ,CONSOLIDATION-RS5 TO RS10\n", "")
+	if n, _, err := e.in.Reparse(e.ctx); err != nil || n != 0 {
+		t.Fatalf("current rows re-parsed: %d %v", n, err)
+	}
+	// What parser version 1 stored for this text.
+	if _, err := e.db.Exec(`UPDATE corp_actions SET kind = 'unparsed', from_fv_paise = NULL, to_fv_paise = NULL, parser_version = 1`); err != nil {
+		t.Fatal(err)
+	}
+	n, unparsed, err := e.in.Reparse(e.ctx)
+	if err != nil || n != 1 || unparsed != 0 {
+		t.Fatalf("reparse: %d %d %v", n, unparsed, err)
+	}
+	var got string
+	e.db.QueryRow(`SELECT kind || ':' || from_fv_paise || '>' || to_fv_paise || ':' || parser_version FROM corp_actions`).Scan(&got)
+	if want := fmt.Sprintf("consolidation:500>1000:%d", corpact.ParserVersion); got != want {
+		t.Errorf("action = %q, want %q", got, want)
+	}
+}
+
+// emptyFile asks ingest() for a 0-byte bc member instead of a header plus rows.
+const emptyFile = "<0 bytes>"
+
+// PR100122.zip (10 Jan 2022) has a 0-byte bc file: the day has no notices, its index
+// rows still count, and the empty member is reported rather than stopping the run.
+func TestEmptyMemberIsADayWithoutRows(t *testing.T) {
+	e := setup(t)
+	r := e.ingest("2022-01-10", time.Date(2022, 1, 10, 17, 0, 0, 0, pit.IST), emptyFile,
+		"Y, , ,Nifty 50,1,1,1,1,1,1,1,Y, ,1,1,1\n")
+	if r.Notices != 0 || r.IndexRows != 1 || len(r.Empty) != 1 || r.Empty[0] != "bc" {
+		t.Fatalf("%+v", r)
 	}
 }
 
