@@ -5,8 +5,12 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/AnkitSinha0/stockup/internal/indexfile"
+	"github.com/AnkitSinha0/stockup/internal/raw"
 )
 
 // indicesNames lists every index name in the bundles with the dates it was printed
@@ -42,6 +46,43 @@ func indicesNames(args []string) error {
 		fmt.Printf("%-22s %s → %s %6d  %s\n", name, first, last, n, alias[name])
 	}
 	return rows.Err()
+}
+
+// indicesImport reads the index files downloaded by hand from niftyindices.com.
+func indicesImport(args []string) error {
+	ctx := context.Background()
+	fs := flag.NewFlagSet("indices import", flag.ContinueOnError)
+	dir := fs.String("dir", "", "folder with the downloaded files (default: data/inbox/tri)")
+	c, db, err := openDB(ctx, fs, args)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	if *dir == "" {
+		*dir = filepath.Join(c.Paths.DataDir, "inbox", "tri")
+	}
+	rep, err := indexfile.Import(ctx, db, &raw.Store{Dir: c.Paths.RawDir(), DB: db}, *dir)
+	fmt.Printf("%d new file(s) saved to the raw store (%d already there); %d file(s) read, %d index value(s) stored\n",
+		rep.Saved, rep.AlreadySaved, rep.Files, rep.Rows)
+	for _, b := range rep.Bad {
+		fmt.Println("  unreadable:", b)
+	}
+	if err != nil {
+		return err
+	}
+	for _, cv := range rep.Coverage {
+		missing := "none"
+		if len(cv.MissingYears) > 0 {
+			var ys []string
+			for _, y := range cv.MissingYears {
+				ys = append(ys, fmt.Sprint(y))
+			}
+			missing = strings.Join(ys, ", ")
+		}
+		fmt.Printf("  %-12s %-17s %s → %s  %5d days; years missing: %s; trading days missing inside: %d\n",
+			cv.Name, cv.Series, cv.First, cv.Last, cv.Days, missing, cv.MissingInside)
+	}
+	return nil
 }
 
 // indicesShow prints an alias's series, joined across NSE's renames, and checks it has

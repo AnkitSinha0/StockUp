@@ -47,6 +47,8 @@ Usage:
                                         a holder got
   stockup indices names [-match TEXT]   every index name in the bundles, with dates
   stockup indices show ALIAS [-days N]  an index series joined across NSE's renames
+  stockup indices import [-dir PATH]    import index files (price index, TRI) downloaded
+                                        by hand from niftyindices.com into data/inbox/tri
   stockup prices status                 what's stored: days, securities, rows
   stockup prices show SYMBOL [-on DATE] [-days N]
                                         last N days of raw prices for a symbol
@@ -98,6 +100,8 @@ func run(args []string) error {
 		return indicesNames(rest)
 	case "indices show":
 		return indicesShow(rest)
+	case "indices import":
+		return indicesImport(rest)
 	case "prices status":
 		return pricesStatus(rest)
 	case "prices show":
