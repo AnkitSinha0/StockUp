@@ -133,3 +133,61 @@ Why: the full backfill met files that NSE rebuilt after the fact. This is the "w
 - One file, 2020-07-13, also has a new layout: the CSV inside a same-named folder, no trailing comma, and dates like `13-Jul-20`. The parser now matches the entry's base name (skipping folder entries) and accepts a two-digit year. `ParserVersion` stays 1, because every file accepted before produces the same rows.
 Alternative considered: hand-entering the real publish times for those days. Rejected: there's no official record of them, and "end of next day" can only make a backtest late, never early.
 Would flip if: Phase 7 shows the one-day delay on those 59 days matters (it shouldn't for a quarterly-rebalanced strategy).
+
+## [2026-11-28] Corporate actions come from NSE's daily PR bundle, not its corporate-actions API
+Why: NSE's corporate-actions API only answers with session cookies taken from its homepage, which is scraping past an access control, and stockUp doesn't do that. The daily "PR" bundle (`PRddmmyy.zip`) is a plain public file on the same archive as the price files, and it holds more:
+- the `bc` file lists each action with its ex-date for days before and after, so the first bundle that lists it is when the market knew;
+- the `pd` file carries NSE's own ex-date flag per stock (`XB` ex-bonus, `XD` ex-dividend...) and the index closes;
+- the `mcap` file has market caps (for Phase 4).
+The archive starts on 4 Jan 2010 (Dec 2009: 404). Bundles are downloaded only for days the price files say traded, so no request is spent on a holiday.
+Alternative considered: BSE's corporate-action API. Rejected for the same reason, and the archive file is more complete.
+Would flip if: NSE publishes an official corporate-action history file going back before 2010.
+
+## [2026-11-28] NSE's symbol-change list joins renames into one security, then the price tables are rebuilt from raw
+Why: before 2011 the price files have no ISIN, so a rename looked like one company dying and another being born. Of NSE's 1,076 symbol changes, 488 were already joined by the ISIN rule (an independent check of Phase 1) and 203 pre-2011 ones were split in two, each with the old symbol's last day exactly the trading day before the new one's first. Rule 5 joins OLD → NEW when:
+- the effective date is within `rename_window_days` (7) of the switch;
+- the old symbol isn't trading that day;
+- with ISINs on both sides, the issuer codes match.
+Renames after years of suspension (6 cases, e.g. INDOSOLAR → WAAREEINDO after insolvency) stay two securities. Joining history after the fact can't be patched into the immutable price rows, so `stockup rebuild prices` replays the whole raw store into a new database with no network. That also proves the "everything rebuilds from raw" rule.
+Alternative considered: a link table between old and new securities. Rejected: every later query would have to follow links, and the identity would be split across two places.
+Would flip if: a rebuild takes too long to repeat (it reads 5,433 files from disk; no sign of that).
+
+## [2026-11-28] Each split or bonus is checked against the price before it's applied
+Why: the notices are typed by hand, and NSE reschedules and withdraws actions. On 2010–11 data, 157 of 168 share-count actions were confirmed by the ex-date's open. The misses had real causes:
+- **Rescheduled:** MURLIIND's split notice said 11 Mar, disappeared, and a new notice said 18 Mar, the day the price really fell to a fifth. A notice is *superseded* when a later notice of the same kind, first listed after it stopped being listed, names an ex-date within 60 days.
+- **Withdrawn:** MMFSL's split notice vanished a month before its date, and the price never moved. Marked *mismatch*, not applied, flagged.
+- **Illiquid:** KWALITY traded once on its bonus day. NSE's own `XB` flag that day confirms a bonus regardless of the price.
+- **Unclear:** factors under ×1.1 can't be told from a normal day, so they're applied without a verdict.
+Per ex-date and kind of action, the most recently seen notice's wording wins: a later "INT DIV-RS.5" replaces an earlier "INTERIM DIVIDEND" (unknown amounts fell from about 300 notices to 22 adjustments). A dividend above half the price is treated as unknown (a percentage typed as rupees).
+Alternative considered: trusting every notice. Rejected: a split applied on the wrong day invents a +400% and a −80% day.
+Would flip if: NSE publishes the final ex-date per action in a cleaner form.
+
+## [2026-11-28] Before 2010, splits and bonuses are inferred from prices; dividends are missing
+Why: there's no corporate-action file for 2005–2009. Price bands (at most 20% for most stocks) mean a stock can't normally open more than 25% below its previous close. When it does, lands within ±8% of a standard ratio and closes near that level, it's a split or bonus. Tested against 2010–11's real notices:
+- 124 of the 150 real actions of ×1.45 or more were found;
+- no false finds: the 4 "extras" were a real bonus our parser missed in that snapshot and 3 demergers, which are real value transfers too;
+- 2 wrong factors, both close (×2 vs ×1.8, ×3 vs ×3.5).
+×1.5 (a 1:2 bonus) is left out: a real one-third crash looks the same, and a wrongly inferred split would hide a real loss, while a missed one shows up as a flagged jump. Dividends can't be inferred, so 2005–2009 returns leave them out. A backtest over those years understates returns by roughly the dividend yield.
+Alternative considered: starting every backtest in 2010. Kept as an option for Phase 7, but 2008 is the one crash in the data, and it's worth keeping with its caveat.
+Would flip if: an official pre-2010 corporate-action list turns up (e.g. a file the user downloads from NSE's website).
+
+## [2026-11-28] A demerger day is treated as value-neutral at the open
+Why: on a demerger the price falls because holders receive shares of the spun-off company, which list weeks later. Leaving it unadjusted records a fake −66% (DALMIACEM, Sep 2010). The usual market approximation is that the spun-off shares were worth the price drop: a scheme notice plus an open below 75% of the previous close gives a share factor of previous close ÷ open, flagged as an approximation.
+Alternative considered: tracking the new company's listing price. Better, but the link between the two companies isn't in NSE's files. Phase 5 can revisit it.
+Would flip if: a demerger's spun-off shares are found to list far from the implied value on average.
+
+## [2026-11-28] Every security that stopped trading gets an ending, valued conservatively
+Why: survivorship bias hides in how vanished stocks are valued (Lesson 15). Evidence in order:
+1. NSE's delisted list (stops Nov 2020), from 30 days before the last trade to 3 years after;
+2. a scheme notice within 60 days of the last trade (merged);
+3. a later rename to a symbol that trades again (relisted);
+4. still on NSE's listed-equities list with the same ISIN (suspended);
+5. otherwise unexplained.
+Holder values are in config: voluntary delisting and merger pay the last price; compulsory delisting, liquidation, suspension, relisting after insolvency and unexplained pay **0**.
+Alternative considered: the last traded price for all. Rejected: it books money nobody could collect, for exactly the stocks that went worst.
+Would flip if: a source of real payouts (exit-offer prices, insolvency recoveries) becomes available.
+
+## [2026-11-28] Index names are stored as printed; config aliases join NSE's renames
+Why: NSE renamed its indices ("S&P CNX Nifty" in 2010, then "CNX Nifty", then "Nifty 50"), and the 2026 bundle has about 150 of them. Every row is kept under the name printed that day, and `indices.aliases` lists, per series, the names it went by. `stockup indices show` checks that no day has two names and no bundle day is missing.
+Alternative considered: a hard-coded name map in code. Rejected: it isn't reviewable, and new renames would need a code change.
+Would flip if: NSE publishes an index code that stays fixed across renames.
