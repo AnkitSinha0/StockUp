@@ -80,6 +80,7 @@ type action struct {
 	fromFV, toFV            sql.NullInt64
 	firstSeen               string
 	noticeLastSeen          string
+	purpose                 string
 	noticeAvailable, notice int64
 }
 
@@ -112,8 +113,11 @@ func Build(ctx context.Context, db *sql.DB, r Rules, log func(string, ...any)) (
 		return sum, err
 	}
 	defer tx.Rollback()
-	for _, t := range []string{"returns_daily", "adjustments"} {
-		if _, err := tx.ExecContext(ctx, "DELETE FROM "+t); err != nil {
+	// The date index is dropped for the bulk insert and rebuilt in one sorted pass at
+	// the end (same definition as migration 0006), which is much faster than updating
+	// it 8 million times.
+	for _, q := range []string{"DROP INDEX IF EXISTS returns_daily_date", "DELETE FROM returns_daily", "DELETE FROM adjustments"} {
+		if _, err := tx.ExecContext(ctx, q); err != nil {
 			return sum, err
 		}
 	}
@@ -202,6 +206,9 @@ func Build(ctx context.Context, db *sql.DB, r Rules, log func(string, ...any)) (
 	if err := insRet.flush(); err != nil {
 		return sum, err
 	}
+	if _, err := tx.ExecContext(ctx, `CREATE INDEX returns_daily_date ON returns_daily(trade_date)`); err != nil {
+		return sum, err
+	}
 	if log != nil {
 		log("%d securities, %d daily returns", sum.Securities, sum.Returns)
 	}
@@ -221,7 +228,7 @@ func superseded(acts []action, sum *Summary) []action {
 		gone := false
 		if a.noticeLastSeen < a.exDate {
 			for _, b := range acts {
-				if b.kind == a.kind && b.exDate != a.exDate && b.firstSeen > a.noticeLastSeen &&
+				if sameAction(a, b) && b.exDate != a.exDate && b.firstSeen > a.noticeLastSeen &&
 					abs(pit.MustDate(b.exDate).DaysSince(pit.MustDate(a.exDate))) <= rescheduleDays {
 					gone = true
 					break
@@ -239,6 +246,17 @@ func superseded(acts []action, sum *Summary) []action {
 
 // rescheduleDays: how far a replacement notice's ex-date may be from the original.
 const rescheduleDays = 60
+
+// sameAction: b describes the same action as a (only the ex-date may differ). Without
+// this, a company's 2nd and 3rd interim dividends a few weeks apart would look like one
+// rescheduled dividend (seen in 2011). Dividends without amounts must have identical text.
+func sameAction(a, b action) bool {
+	if a.kind != b.kind || a.newShares != b.newShares || a.heldShares != b.heldShares ||
+		a.fromFV != b.fromFV || a.toFV != b.toFV || a.amount != b.amount {
+		return false
+	}
+	return a.kind != "dividend" || a.amount.Valid || a.purpose == b.purpose
+}
 
 func abs(n int) int {
 	if n < 0 {
@@ -531,7 +549,7 @@ func writeReturns(ctx context.Context, ins *batch, id int64, prices []priceRow, 
 
 func loadActions(ctx context.Context, db *sql.DB) (map[int64][]action, error) {
 	// A notice whose text says it was cancelled carries no action.
-	rows, err := db.QueryContext(ctx, `SELECT n.security_id, n.notice_id, n.ex_date, n.first_seen, n.last_seen, n.available_at,
+	rows, err := db.QueryContext(ctx, `SELECT n.security_id, n.notice_id, n.ex_date, n.first_seen, n.last_seen, n.available_at, n.purpose,
 		a.kind, a.amount_paise, a.new_shares, a.held_shares, a.from_fv_paise, a.to_fv_paise
 		FROM corp_actions a JOIN corp_notices n USING (notice_id)
 		WHERE n.security_id IS NOT NULL AND n.purpose NOT LIKE '%CANCEL%'`)
@@ -543,7 +561,7 @@ func loadActions(ctx context.Context, db *sql.DB) (map[int64][]action, error) {
 	for rows.Next() {
 		var id int64
 		var a action
-		if err := rows.Scan(&id, &a.notice, &a.exDate, &a.firstSeen, &a.noticeLastSeen, &a.noticeAvailable,
+		if err := rows.Scan(&id, &a.notice, &a.exDate, &a.firstSeen, &a.noticeLastSeen, &a.noticeAvailable, &a.purpose,
 			&a.kind, &a.amount, &a.newShares, &a.heldShares, &a.fromFV, &a.toFV); err != nil {
 			return nil, err
 		}

@@ -154,7 +154,7 @@ Would flip if: a rebuild takes too long to repeat (it reads 5,433 files from dis
 
 ## [2026-11-28] Each split or bonus is checked against the price before it's applied
 Why: the notices are typed by hand, and NSE reschedules and withdraws actions. On 2010–11 data, 157 of 168 share-count actions were confirmed by the ex-date's open. The misses had real causes:
-- **Rescheduled:** MURLIIND's split notice said 11 Mar, disappeared, and a new notice said 18 Mar, the day the price really fell to a fifth. A notice is *superseded* when a later notice of the same kind, first listed after it stopped being listed, names an ex-date within 60 days.
+- **Rescheduled:** MURLIIND's split notice said 11 Mar, disappeared, and a new notice said 18 Mar, the day the price really fell to a fifth. A notice is *superseded* when a later notice for the same action (same ratio or amount, or identical text if neither states an amount), first listed after it stopped being listed, names an ex-date within 60 days. Matching only on the kind wrongly merged a company's 2nd and 3rd interim dividends (6 of 23 cases in 2010–11).
 - **Withdrawn:** MMFSL's split notice vanished a month before its date, and the price never moved. Marked *mismatch*, not applied, flagged.
 - **Illiquid:** KWALITY traded once on its bonus day. NSE's own `XB` flag that day confirms a bonus regardless of the price.
 - **Unclear:** factors under ×1.1 can't be told from a normal day, so they're applied without a verdict.

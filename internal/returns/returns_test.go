@@ -167,6 +167,11 @@ func TestReturns(t *testing.T) {
 	flagged := e.stock("2020-04-01 100 100", "2020-04-02 90 60")
 	e.notice(flagged, "2020-04-02", "2020-03-20", "2020-04-02", "bonus", 1, 1)
 	e.exec(`INSERT INTO ex_flags VALUES (?, '2020-04-02', 'XB', 1)`, flagged)
+	// Two different dividends five weeks apart (an interim, then the AGM final); the
+	// first notice left NSE's list a few days before its ex-date. Not a reschedule.
+	two := e.stock("2011-06-01 100 100", "2011-06-02 99 99", "2011-07-31 99 99", "2011-08-01 95 95")
+	e.notice(two, "2011-06-02", "2011-05-20", "2011-05-30", "dividend", 100, 0)
+	e.notice(two, "2011-08-01", "2011-07-18", "2011-08-01", "dividend", 400, 0)
 	// A suspension, and an unexplained 60% fall.
 	gap := e.stock("2020-01-02 10 10", "2020-06-01 12 12", "2020-06-02 5 4.8")
 
@@ -197,6 +202,12 @@ func TestReturns(t *testing.T) {
 	if r, _ := e.ret(flagged, "2020-04-02"); !near(r, 0.2) || e.status(flagged, "2020-04-02") != "exchange_flag" {
 		t.Errorf("flagged bonus: %v %s", r, e.status(flagged, "2020-04-02"))
 	}
+	if r1, _ := e.ret(two, "2011-06-02"); !near(r1, 0) {
+		t.Errorf("first of two dividends dropped: %v", r1)
+	}
+	if r2, _ := e.ret(two, "2011-08-01"); !near(r2, (95.0+4)/99-1) {
+		t.Errorf("second dividend: %v", r2)
+	}
 	if _, f := e.ret(gap, "2020-06-01"); f&FlagGap == 0 {
 		t.Errorf("gap not flagged: %d", f)
 	}
@@ -213,7 +224,7 @@ func TestReturns(t *testing.T) {
 	}
 	var n int
 	e.db.QueryRow(`SELECT count(*) FROM returns_daily`).Scan(&n)
-	if n != 1+3+1+2+1+1+2 {
+	if n != 1+3+1+2+1+1+3+2 {
 		t.Errorf("%d returns after rebuild", n)
 	}
 }
