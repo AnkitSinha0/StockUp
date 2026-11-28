@@ -84,9 +84,9 @@ var (
 	// Meetings and other notices without money: ignored when no other rule matched.
 	meetingRe = regexp.MustCompile(`MEETING|\bAGM\b|\bEGM\b|ELE?CTI?O?N|ELCTN|DIRECTOR|\bDIRS?\b|BOOK CLOS|CLOSURE|POSTAL BALLOT|CANCEL`)
 	amountRe  = regexp.MustCompile(rs + num)
-	// A bare amount right after DIV- or FIN/INT/SPL: "DIV-1", "DIV-FIN 2+SPL 1".
+	// A bare amount right after DIV- or FIN/INT/SPL: "DIV-1", "DIV-FIN 2+SPL 1". The
+	// closing \b keeps ordinals out: in "2ND INT DIV" the 2 is followed by a letter.
 	bareAmountRe = regexp.MustCompile(`(?:DIV|FIN|INT|SPL|SP)\s*[-.]?\s*` + num + `\b`)
-	ordinalRe    = regexp.MustCompile(`\b\d+\s*(?:ST|ND|RD|TH)\b`)
 	percentRe    = regexp.MustCompile(num + `\s*%`)
 	schemeRe     = regexp.MustCompile(`SCHEME|SCHM|SCH OF|ARRANG|AMALGAM|DEMERG|MERGER|CAPITAL REDUCTION|REDUCTION OF CAPITAL`)
 	// Not economic: meetings, book closures, director elections, cancellations.
@@ -191,7 +191,6 @@ func dividendAmount(p string) (money.Paise, bool) {
 	if percentRe.MatchString(p) {
 		return 0, false
 	}
-	p = ordinalRe.ReplaceAllString(p, " ")
 	var total money.Paise
 	found := false
 	add := func(s string) bool {

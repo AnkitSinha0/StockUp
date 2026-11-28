@@ -17,11 +17,11 @@ import (
 var rules = Rules{CheckTolerance: 0.25, MinCheckableFactor: 1.1, GapDays: 30, JumpRatio: 1.5, MaxDividendShare: 0.5}
 
 type env struct {
-	t      *testing.T
-	ctx    context.Context
-	db     *sql.DB
-	raw    int64
-	nid    int64
+	t   *testing.T
+	ctx context.Context
+	db  *sql.DB
+	raw int64
+	nid int64
 }
 
 func setup(t *testing.T) *env {
