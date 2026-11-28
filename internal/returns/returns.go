@@ -45,6 +45,14 @@ type Rules struct {
 	GapDays            int     // calendar days without trading before a return is flagged
 	JumpRatio          float64 // a day's (1 + return) above this or below its inverse, unexplained, is flagged
 	MaxDividendShare   float64 // a dividend above this share of the previous close is treated as unknown
+
+	// Inferring splits and bonuses where no notices exist (before NSE's bundle archive).
+	InferBefore     string    // YYYY-MM-DD: only days before this are inferred (pr_bundle.start_date)
+	InferFactors    []float64 // share factors to look for, e.g. 2 (1:1 bonus, ₹10 → ₹5 split), 5, 10
+	InferMaxOpen    float64   // the open must be below this share of the previous close (e.g. 0.75)
+	InferTolerance  float64   // open × factor must be within this of the previous close (e.g. 0.08 = ±8%)
+	InferCloseRange float64   // and the day's close too, more loosely (e.g. 0.25)
+	OpenMinute      int       // market open (IST minute of day): when an inferred action became known
 }
 
 // Summary of a build.
@@ -55,6 +63,8 @@ type Summary struct {
 	Confirmed, ExchangeFlag, Mismatch   int
 	Ambiguous, NoPrice, Unadjusted      int
 	Superseded                          int // actions dropped because NSE moved their ex-date
+	Inferred                            int // splits/bonuses found from prices alone (before the bundle archive)
+	SchemeValue                         int // demerger-style schemes treated as value-neutral on the ex-date
 	Gaps, Jumps                         int
 }
 
@@ -83,6 +93,7 @@ type adjustment struct {
 	observed        sql.NullFloat64
 	applied         bool
 	availableAt     int64
+	source          string // "notice" or "inferred"
 }
 
 // Build rebuilds adjustments and returns_daily in one transaction.
@@ -107,7 +118,7 @@ func Build(ctx context.Context, db *sql.DB, r Rules, log func(string, ...any)) (
 		}
 	}
 	insAdj, err := tx.PrepareContext(ctx, `INSERT INTO adjustments(security_id, ex_date, share_factor, dividend_paise, dividend_unknown,
-		unadjusted, source, check_status, observed_ratio, applied, available_at) VALUES (?, ?, ?, ?, ?, ?, 'notice', ?, ?, ?, ?)`)
+		unadjusted, source, check_status, observed_ratio, applied, available_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 	if err != nil {
 		return sum, err
 	}
@@ -118,6 +129,13 @@ func Build(ctx context.Context, db *sql.DB, r Rules, log func(string, ...any)) (
 	// only one security's history is in memory at a time.
 	process := func(id int64, prices []priceRow) error {
 		adjs := adjustmentsFor(prices, acts[id], flags[id], r, &sum)
+		if r.InferBefore != "" {
+			inf := inferred(prices, r)
+			before := len(adjs)
+			adjs = merge(adjs, inf)
+			sum.Inferred += len(adjs) - before
+			sum.Adjustments += len(adjs) - before
+		}
 		for _, a := range adjs {
 			var unadj any
 			if len(a.unadjusted) > 0 {
@@ -131,7 +149,7 @@ func Build(ctx context.Context, db *sql.DB, r Rules, log func(string, ...any)) (
 			if a.observed.Valid {
 				obs = a.observed.Float64
 			}
-			if _, err := insAdj.ExecContext(ctx, id, a.exDate, a.shareFactor, div, b2i(a.dividendUnknown), unadj, a.status, obs, b2i(a.applied), a.availableAt); err != nil {
+			if _, err := insAdj.ExecContext(ctx, id, a.exDate, a.shareFactor, div, b2i(a.dividendUnknown), unadj, a.source, a.status, obs, b2i(a.applied), a.availableAt); err != nil {
 				return fmt.Errorf("security %d ex %s: %w", id, a.exDate, err)
 			}
 		}
@@ -250,7 +268,7 @@ func adjustmentsFor(prices []priceRow, acts []action, flags map[string]string, r
 				latest[a.kind] = a
 			}
 		}
-		adj := adjustment{exDate: d, shareFactor: 1}
+		adj := adjustment{exDate: d, shareFactor: 1, source: "notice"}
 		var chosen []action
 		for _, a := range byDate[d] {
 			if l := latest[a.kind]; l.notice == a.notice {
@@ -286,7 +304,20 @@ func adjustmentsFor(prices []priceRow, acts []action, flags map[string]string, r
 		for _, a := range chosen {
 			hasBonus = hasBonus || a.kind == "bonus"
 		}
-		if adj.shareFactor != 1 {
+		// A demerger-style scheme: the price falls because holders receive shares of a
+		// spun-off company. Treat the drop as value passed to the holder (the usual
+		// approximation; the new shares list weeks later). Seen in 2010–11: DALMIACEM,
+		// WEIZMANIND, MID-DAY opened at ⅓, ⅖, ⅕ of the previous close.
+		schemeValued := false
+		if adj.shareFactor == 1 && contains(adj.unadjusted, "scheme") && t >= 0 && p >= 0 {
+			if obs := prices[t].open / prices[p].close; obs < r.InferMaxOpen {
+				adj.shareFactor, adj.status, schemeValued = 1/obs, "scheme_value", true
+				adj.observed = sql.NullFloat64{Float64: obs, Valid: true}
+				adj.unadjusted = remove(adj.unadjusted, "scheme")
+				sum.SchemeValue++
+			}
+		}
+		if adj.shareFactor != 1 && !schemeValued {
 			sum.ShareFactor++
 			switch {
 			case t < 0 || p < 0:
@@ -343,6 +374,61 @@ func adjustmentsFor(prices []priceRow, acts []action, flags map[string]string, r
 	}
 	return out
 }
+
+// inferred finds splits and bonuses from prices alone, for days before r.InferBefore.
+//
+// Why it is safe: NSE's daily price bands (at most 20% for most stocks) mean a stock
+// can't normally open more than 25% below its previous close. When it does, lands
+// near a standard ratio of it (½ for a 1:1 bonus or a ₹10 → ₹5 split, ⅕, 1/10, ...)
+// and closes near that level too, a corporate action is the explanation. Dividends
+// can't be inferred this way (too small), so those years carry price-only returns
+// for dividends. Validated against the real notices of 2010 onwards (DECISIONS.md).
+func inferred(prices []priceRow, r Rules) []adjustment {
+	var out []adjustment
+	for i := 1; i < len(prices) && prices[i].date < r.InferBefore; i++ {
+		prev, cur := prices[i-1].close, prices[i]
+		obs := cur.open / prev
+		if obs >= r.InferMaxOpen {
+			continue
+		}
+		best, bestDist := 0.0, math.Inf(1)
+		for _, f := range r.InferFactors {
+			if d := math.Abs(math.Log(obs * f)); d < bestDist {
+				best, bestDist = f, d
+			}
+		}
+		if bestDist > math.Log(1+r.InferTolerance) || math.Abs(math.Log(cur.close*best/prev)) > math.Log(1+r.InferCloseRange) {
+			continue
+		}
+		at, _ := pit.ParseDate(cur.date)
+		// Known from the ex-date's open: the opening price itself shows it.
+		out = append(out, adjustment{exDate: cur.date, shareFactor: best, status: "confirmed", applied: true,
+			observed: sql.NullFloat64{Float64: obs, Valid: true}, availableAt: pit.ToUnix(at.At(r.OpenMinute)), source: "inferred"})
+	}
+	return out
+}
+
+// merge adds inferred adjustments that aren't within inferGuardDays of a notice-based
+// one (the first 2010 bundles list late-2009 ex-dates), keeping date order.
+func merge(notices, inf []adjustment) []adjustment {
+	out := append([]adjustment(nil), notices...)
+	for _, a := range inf {
+		clash := false
+		for _, n := range notices {
+			if abs(pit.MustDate(n.exDate).DaysSince(pit.MustDate(a.exDate))) <= inferGuardDays {
+				clash = true
+				break
+			}
+		}
+		if !clash {
+			out = append(out, a)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].exDate < out[j].exDate })
+	return out
+}
+
+const inferGuardDays = 10
 
 // priceAround returns the index of the first trading day on or after d, and of the
 // trading day before it (-1 when missing).
@@ -402,6 +488,9 @@ func writeReturns(ctx context.Context, ins *batch, id int64, prices []priceRow, 
 				factor *= a.shareFactor
 				if a.shareFactor != 1 {
 					explained = true
+				}
+				if a.status == "scheme_value" {
+					flags |= FlagUnadjusted // an approximation: the spun-off shares' real value isn't known yet
 				}
 			} else {
 				flags |= FlagUnadjusted
@@ -478,6 +567,25 @@ func loadFlags(ctx context.Context, db *sql.DB) (map[int64]map[string]string, er
 		m[id][d] = f
 	}
 	return m, rows.Err()
+}
+
+func contains(s []string, v string) bool {
+	for _, x := range s {
+		if x == v {
+			return true
+		}
+	}
+	return false
+}
+
+func remove(s []string, v string) []string {
+	var out []string
+	for _, x := range s {
+		if x != v {
+			out = append(out, x)
+		}
+	}
+	return out
 }
 
 func appendOnce(s []string, v string) []string {

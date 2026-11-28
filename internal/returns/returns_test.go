@@ -103,6 +103,48 @@ func (e *env) status(sec int64, ex string) string {
 
 func near(a, b float64) bool { return math.Abs(a-b) < 1e-9 }
 
+func TestInferenceAndSchemes(t *testing.T) {
+	e := setup(t)
+	r := rules
+	r.InferBefore, r.InferFactors, r.InferMaxOpen, r.InferTolerance, r.InferCloseRange, r.OpenMinute = "2010-01-04", []float64{2, 5, 10}, 0.75, 0.08, 0.25, 555
+	// 2007, no notices: a ₹10 → ₹5 split shows as an open at half the previous close.
+	split := e.stock("2007-03-01 200 200", "2007-03-02 101 102")
+	// A real 40% crash (no standard ratio near 0.6): not a split, flagged as a jump.
+	crash := e.stock("2007-03-01 100 100", "2007-03-02 60 58")
+	// After 2010 the price alone is never used: the same split shape without a notice
+	// stays unadjusted (and flagged).
+	late := e.stock("2011-03-01 200 200", "2011-03-02 101 102")
+	// A demerger: scheme notice, open at a third.
+	demerger := e.stock("2010-09-23 300 300", "2010-09-24 101 104")
+	e.nid++
+	e.exec(`INSERT INTO corp_notices(notice_id, symbol, ex_date, purpose, security_id, first_seen, first_raw_file_id, available_at, last_seen)
+		VALUES (?, 'DM', '2010-09-24', 'SCHEME OF ARRANGEMENT', ?, '2010-09-10', 1, 1, '2010-09-24')`, e.nid, demerger)
+	e.exec(`INSERT INTO corp_actions(notice_id, seq, kind, part, parser_version) VALUES (?, 1, 'scheme', 'SCHEME OF ARRANGEMENT', 1)`, e.nid)
+
+	s, err := Build(e.ctx, e.db, r, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := e.ret(split, "2007-03-02"); !near(got, 0.02) {
+		t.Errorf("inferred split: return %v, want 0.02", got)
+	}
+	var src string
+	e.db.QueryRow(`SELECT source FROM adjustments WHERE security_id = ?`, split).Scan(&src)
+	if src != "inferred" || s.Inferred != 1 {
+		t.Errorf("source %q, inferred %d", src, s.Inferred)
+	}
+	if got, f := e.ret(crash, "2007-03-02"); !near(got, -0.42) || f&FlagJump == 0 {
+		t.Errorf("crash: %v flags %d", got, f)
+	}
+	if got, f := e.ret(late, "2011-03-02"); !near(got, -0.49) || f&FlagJump == 0 {
+		t.Errorf("post-2010 gap without notice: %v flags %d", got, f)
+	}
+	// Value-neutral at the open: return = close ÷ open − 1.
+	if got, f := e.ret(demerger, "2010-09-24"); math.Abs(got-(104.0/101-1)) > 1e-9 || f&FlagUnadjusted == 0 || e.status(demerger, "2010-09-24") != "scheme_value" {
+		t.Errorf("demerger: %v flags %d status %s", got, f, e.status(demerger, "2010-09-24"))
+	}
+}
+
 func TestReturns(t *testing.T) {
 	e := setup(t)
 	// 1:1 bonus on 3 Jan: price halves, holder's value up 1%.

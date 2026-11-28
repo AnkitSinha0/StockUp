@@ -44,6 +44,16 @@ returns:
   gap_days: 30
   jump_ratio: 1.5
   max_dividend_share: 0.5
+  infer_factors: [2, 5, 10]
+  infer_max_open: 0.75
+  infer_tolerance: 0.08
+  infer_close_range: 0.25
+endings:
+  active_days: 30
+  delisting_before_days: 30
+  delisting_after_days: 1100
+  scheme_window_days: 60
+  values: {delisted_voluntary: 1, merged: 1, relisted: 0, delisted_compulsory: 0, liquidated: 0, suspended: 0, unexplained: 0}
 indices:
   aliases:
     nifty50: ["S&P CNX Nifty", "Nifty 50"]

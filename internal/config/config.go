@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/AnkitSinha0/stockup/internal/endings"
 	"github.com/AnkitSinha0/stockup/internal/pit"
 	"github.com/AnkitSinha0/stockup/internal/returns"
 	"gopkg.in/yaml.v3"
@@ -37,6 +38,7 @@ type Config struct {
 	Prices     Prices
 	Bundle     Bundle
 	Returns    returns.Rules
+	Endings    endings.Rules
 	Indices    map[string][]string // index id → names NSE printed it under over the years
 	File       string              // absolute path of the file this was loaded from
 }
@@ -101,14 +103,26 @@ type fileConfig struct {
 	Prices     *filePrices     `yaml:"prices"`
 	Bundle     *fileBundle     `yaml:"pr_bundle"`
 	Returns    *fileReturns    `yaml:"returns"`
+	Endings    *fileEndings    `yaml:"endings"`
 	Indices    *fileIndices    `yaml:"indices"`
 }
+type fileEndings struct {
+	ActiveDays          *int               `yaml:"active_days"`
+	DelistingBeforeDays *int               `yaml:"delisting_before_days"`
+	DelistingAfterDays  *int               `yaml:"delisting_after_days"`
+	SchemeWindowDays    *int               `yaml:"scheme_window_days"`
+	Values              map[string]float64 `yaml:"values"`
+}
 type fileReturns struct {
-	CheckTolerance     *float64 `yaml:"check_tolerance"`
-	MinCheckableFactor *float64 `yaml:"min_checkable_factor"`
-	GapDays            *int     `yaml:"gap_days"`
-	JumpRatio          *float64 `yaml:"jump_ratio"`
-	MaxDividendShare   *float64 `yaml:"max_dividend_share"`
+	CheckTolerance     *float64  `yaml:"check_tolerance"`
+	MinCheckableFactor *float64  `yaml:"min_checkable_factor"`
+	GapDays            *int      `yaml:"gap_days"`
+	JumpRatio          *float64  `yaml:"jump_ratio"`
+	MaxDividendShare   *float64  `yaml:"max_dividend_share"`
+	InferFactors       []float64 `yaml:"infer_factors"`
+	InferMaxOpen       *float64  `yaml:"infer_max_open"`
+	InferTolerance     *float64  `yaml:"infer_tolerance"`
+	InferCloseRange    *float64  `yaml:"infer_close_range"`
 }
 type fileIndices struct {
 	Aliases map[string][]string `yaml:"aliases"`
@@ -257,6 +271,58 @@ func parse(raw []byte, abs string) (*Config, error) {
 		c.Returns.GapDays = days(f.Returns.GapDays, "returns.gap_days", bad)
 		c.Returns.JumpRatio = share(f.Returns.JumpRatio, "returns.jump_ratio", 1, 10)
 		c.Returns.MaxDividendShare = share(f.Returns.MaxDividendShare, "returns.max_dividend_share", 0, 1)
+		c.Returns.InferMaxOpen = share(f.Returns.InferMaxOpen, "returns.infer_max_open", 0, 1)
+		c.Returns.InferTolerance = share(f.Returns.InferTolerance, "returns.infer_tolerance", 0, 1)
+		c.Returns.InferCloseRange = share(f.Returns.InferCloseRange, "returns.infer_close_range", 0, 1)
+		if len(f.Returns.InferFactors) == 0 {
+			bad("returns.infer_factors: missing or empty")
+		}
+		for _, v := range f.Returns.InferFactors {
+			if c.Returns.InferMaxOpen > 0 && 1/v >= c.Returns.InferMaxOpen {
+				bad("returns.infer_factors: %v can't be seen below infer_max_open %v (1/%v = %.3f)", v, c.Returns.InferMaxOpen, v, 1/v)
+			}
+			c.Returns.InferFactors = append(c.Returns.InferFactors, v)
+		}
+	}
+
+	// endings
+	if f.Endings == nil {
+		bad("endings: section missing")
+	} else {
+		c.Endings.ActiveDays = days(f.Endings.ActiveDays, "endings.active_days", bad)
+		c.Endings.DelistingBeforeDays = days(f.Endings.DelistingBeforeDays, "endings.delisting_before_days", bad)
+		switch v := f.Endings.DelistingAfterDays; {
+		case v == nil:
+			bad("endings.delisting_after_days: missing")
+		case *v < 1 || *v > 3660:
+			bad("endings.delisting_after_days: %d is outside 1..3660 days", *v)
+		default:
+			c.Endings.DelistingAfterDays = *v
+		}
+		c.Endings.SchemeWindowDays = days(f.Endings.SchemeWindowDays, "endings.scheme_window_days", bad)
+		c.Endings.Values = map[string]float64{}
+		for _, k := range endings.AllKinds {
+			v, ok := f.Endings.Values[k]
+			switch {
+			case !ok:
+				bad("endings.values.%s: missing", k)
+			case v < 0 || v > 1:
+				bad("endings.values.%s: %v must be between 0 and 1 (a share of the last price)", k, v)
+			default:
+				c.Endings.Values[k] = v
+			}
+		}
+		for k := range f.Endings.Values {
+			if _, ok := c.Endings.Values[k]; !ok {
+				found := false
+				for _, a := range endings.AllKinds {
+					found = found || a == k
+				}
+				if !found {
+					bad("endings.values.%s: not a known ending", k)
+				}
+			}
+		}
 	}
 
 	// indices
@@ -336,6 +402,10 @@ func parse(raw []byte, abs string) (*Config, error) {
 	if len(errs) > 0 {
 		return nil, fmt.Errorf("%s has %d problem(s):\n%w", abs, len(errs), errors.Join(errs...))
 	}
+	// Derived from other sections: inference covers the years before the bundle
+	// archive, and an inferred action is known from the market open.
+	c.Returns.InferBefore = c.Bundle.StartDate.String()
+	c.Returns.OpenMinute = c.Market.OpenMinute
 	return c, nil
 }
 

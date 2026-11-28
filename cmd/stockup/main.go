@@ -39,6 +39,9 @@ Usage:
                                         (no downloads), e.g. after identity rules change
   stockup returns build                 rebuild adjustments (splits, bonuses, dividends,
                                         checked against prices) and daily total returns
+  stockup endings build                 decide how each security that stopped trading
+                                        ended (delisted, merged, suspended...) and what
+                                        a holder got
   stockup prices status                 what's stored: days, securities, rows
   stockup prices show SYMBOL [-on DATE] [-days N]
                                         last N days of raw prices for a symbol
@@ -60,7 +63,7 @@ func run(args []string) error {
 		return errors.New("no command")
 	}
 	cmd, rest := args[0], args[1:]
-	if (cmd == "config" || cmd == "raw" || cmd == "fetch" || cmd == "prices" || cmd == "rebuild" || cmd == "bundles" || cmd == "returns") && len(rest) > 0 {
+	if (cmd == "config" || cmd == "raw" || cmd == "fetch" || cmd == "prices" || cmd == "rebuild" || cmd == "bundles" || cmd == "returns" || cmd == "endings") && len(rest) > 0 {
 		cmd, rest = cmd+" "+rest[0], rest[1:]
 	}
 	switch cmd {
@@ -82,6 +85,8 @@ func run(args []string) error {
 		return bundlesIngest(rest)
 	case "returns build":
 		return returnsBuild(rest)
+	case "endings build":
+		return endingsBuild(rest)
 	case "prices status":
 		return pricesStatus(rest)
 	case "prices show":

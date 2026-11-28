@@ -82,6 +82,37 @@ returns:
   # A "dividend" above half the previous close is almost always a percentage of face
   # value typed as rupees; it is treated as an unknown amount.
   max_dividend_share: 0.5
+  # Before NSE's bundle archive (2005–2009) there are no notices, so splits and bonuses
+  # are inferred from prices: the stock opens more than 25% below the previous close
+  # (price bands make that impossible on a normal day), within ±8% of a standard ratio,
+  # and closes within ±25% of that level. Factors: ×2 (1:1 bonus or ₹10 → ₹5), ×2.5,
+  # ×3, ×4, ×5 (₹10 → ₹2), ×10 (₹10 → ₹1). Not ×1.5 (a 1:2 bonus): a real one-third
+  # crash looks the same, and a wrongly inferred split would hide a real loss. Checked
+  # against 2010–11's real notices: 124 of 150 found, no false finds (DECISIONS.md).
+  # Before 2010 the same drop on a demerger is also caught, as value passed to holders.
+  infer_factors: [2, 2.5, 3, 4, 5, 10]
+  infer_max_open: 0.75
+  infer_tolerance: 0.08
+  infer_close_range: 0.25
+
+# How a security that stopped trading ended (stockup endings build). See Market/Lesson15.
+endings:
+  active_days: 30              # traded within 30 days of the newest price file: still trading
+  # NSE's delisted list matches a security if the delisting is dated from 30 days before
+  # its last trade to 3 years after (companies are usually suspended first).
+  delisting_before_days: 30
+  delisting_after_days: 1100
+  scheme_window_days: 60       # a merger/arrangement notice within 60 days of the last trade
+  # What a holder is assumed to get, as a share of the last traded price. Only endings
+  # that pay out get 1; anything that can't be sold, or isn't explained, gets 0.
+  values:
+    delisted_voluntary: 1      # promoter's exit offer, usually at or above the last price
+    merged: 1                  # shares of the buyer; the last price already reflects the swap ratio
+    relisted: 0                # back after years (often insolvency); old holders usually wiped out
+    delisted_compulsory: 0     # expelled; no buyer on the exchange
+    liquidated: 0              # shareholders are paid last
+    suspended: 0               # can't be sold while suspended
+    unexplained: 0             # no record: assume the worst, and count it
 
 # Index series. NSE renamed indices over the years; each id lists every name it was
 # printed under in the PR bundle's pd file, oldest first (checked with
