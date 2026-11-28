@@ -192,3 +192,42 @@ Would flip if: a source of real payouts (exit-offer prices, insolvency recoverie
 Why: NSE renamed its indices ("S&P CNX Nifty" in 2010, then "CNX Nifty", then "Nifty 50"), and the 2026 bundle has about 150 of them. Every row is kept under the name printed that day, and `indices.aliases` lists, per series, the names it went by. `stockup indices show` checks that no day has two names and no bundle day is missing.
 Alternative considered: a hard-coded name map in code. Rejected: it isn't reviewable, and new renames would need a code change.
 Would flip if: NSE publishes an index code that stays fixed across renames.
+
+## [2026-11-28] Broken archive files: a wrong-day bundle is kept as evidence; an empty member is a day without rows
+Why: in the full 2010–2026 download (4,193 bundles), two files were not what their name says. PR020118.zip (2 Jan 2018) holds 2 Jan 2019's files. It stays in the raw store, the day is recorded as `no_file` and the run goes on. PR100122.zip (10 Jan 2022) has a 0-byte bc file. Ingest reads that as no notices that day and reports it in its summary. Each notice is repeated on several days around its ex-date, so an empty day at worst makes one notice "known" a day later.
+Alternative considered: stopping the run on either. Rejected: there is nothing to retry; NSE's archive simply has these files.
+Would flip if: such files start appearing often (a sign the archive, or the way we read it, changed).
+
+## [2026-11-28] Total-return indices come from files the user downloads from niftyindices.com
+Why: SPEC needs Nifty 50/500 TRI as the benchmark, and NSE's PR bundle has only price indices. niftyindices.com's data feed needs a logged-in session (it answered with a redirect to its login page), and we don't automate logins. The user downloads one-year CSVs (price and TRI reports) into `data/inbox/tri/`, and `stockup indices import` saves each one to the raw store as source `niftyindices`, rebuilds `index_history` from all saved files, refuses conflicting values, and lists missing years and trading days.
+Alternative considered: building TRI ourselves from index constituents and their dividends. Rejected for now: the historical constituent lists aren't in our data yet.
+Would flip if: niftyindices offers a public, no-login download, or Phase 4's constituent history makes a self-built TRI checkable.
+
+## [2026-11-28] A parser fix re-derives every stored notice's actions; the bundles aren't re-read
+Why: corporate-action text is stored as printed (`corp_notices.purpose`), and the parsed actions are derived from it. When `corpact.ParserVersion` goes up, `bundles ingest` deletes all `corp_actions` and re-parses all 37,115 notices in one transaction, which takes about a second. Versions 2–4 came out of reading the full 2010–2026 download's unparsed list:
+- splits with the rupee sign left out ("FVSPLIT10TO2", "FV SPL 10 TO 2") and other spellings ("STK SPT10 TO1", "FVS", "CNSLDATN");
+- "SUB DIV FRM RS 10 TO RS 2", which was being read as a *dividend*;
+- special dividends in short forms ("INTDV/SPDV - RS 10 & 15" is ₹25), with a bare DIV label beside the amounts no longer counted as a second dividend of unknown size;
+- bonuses in debentures or preference shares, and "CAP RED", counted as schemes.
+Unparsed notices went from 604 to 492, and dividends of unknown amount from 194 to 124. Every new rule has a real purpose text in its test.
+Alternative considered: re-ingesting the bundles from the raw store. Same result, but it also redoes identity resolution and takes minutes for nothing.
+Would flip if: parsing starts to depend on more than the purpose text (then the bundle must be re-read).
+
+## [2026-11-28] After 2010 the price test also fills in splits NSE didn't list, from ₹2 up, never where a notice explains the move
+Why: NSE's bc file misses some splits (SHRIRAMFIN ₹10 → ₹2 in Jan 2025, WEL, DOLPHIN, ETF unit splits in 2024), and NSE's pd file has no split flag, so those days showed −80% to −90% "crashes". The pre-2010 price test also runs later (`returns.infer_after_bundle_start`), but within 10 days of a notice that has a share-count action, a scheme or a rights issue it is skipped, and a listed dividend comes off the previous close first. STAR (Strides) paid ₹500 on an ₹882.30 close in Dec 2013 and had been inferred as a ×2.5 split *on top of* the dividend. Validated against every listed split and bonus of 2010–2026: 968 of 1,154 found. Of the first 200 later finds, 171 were 5-paise ticks on stocks under ₹1 (₹0.10 → ₹0.05), so `returns.infer_min_price` is ₹2. That leaves 25 later finds, each a drop that persisted 10 days on.
+Alternative considered: keeping inference before 2010 only. Rejected: the missed splits are big, liquid stocks, exactly the ones a backtest would hold.
+Would flip if: a complete split list becomes available (then notices alone again after 2010).
+
+## [2026-11-28] A dividend larger than half the price stands only if the next open shows it
+Why: a "dividend" above `returns.max_dividend_share` of the previous close is usually a misread (paise, or a percentage of face value), so it's treated as of unknown size. But MAJESCO really paid ₹974 on a ₹985.65 close (Dec 2020, after selling its US business) and opened at ₹11.65. Treating that as unknown recorded a −98.8% day for holders who got their money back. When the ex-date open is the previous close minus the dividend (within `returns.check_tolerance`), the dividend stands. 3 such dividends were kept and 1 rejected.
+Alternative considered: raising the threshold. Rejected: the misreads are just as large.
+Would flip if: a kept huge dividend turns out to be wrong.
+
+## [2026-11-28] Same issuer, new ISIN after a pause: reissued, valued only when the price confirms a plain share-count change
+Why: a consolidation or capital reduction can give the shares a new ISIN and symbol after a pause of two weeks or more (SUBEX → SUBEXLTD in 2020, SEINVEST → SEINV in 2011). The 7-day rename rule doesn't bridge that, so the old line looked like a stock that died worthless. Now a later ISIN with the same issuer code (ISIN characters 1–7), also ordinary shares ("01"), starting within `endings.reissue_window_days` (90) is the same company. The holder keeps the last price (`reissued`) when the new price is confirmed as a plain change, either by a split/consolidation notice in the pause or, for pauses up to 30 days, by the price alone at ×1 or an `infer_factors` ratio either way. Otherwise it's `reissued_unvalued` and ends at 0: insolvency restructurings (RUCHISOYA, MONNETISPA) reopen at ratios that fit nothing. 10 are valued and 9 are left at 0, including SEZALGLASS, NISSAN and DYNASYS, which probably are ×10 consolidations whose price drifted outside ±8%. Endings are now built only for shares (`endings.security_kinds`: equity, plus pre-2011 securities whose kind isn't known yet). Rights entitlements and funds were 254 of the "unexplained".
+Alternative considered: joining reissues as renames in the security master. Rejected for now: a capital reduction can change what a share is worth, which a rename doesn't.
+Would flip if: a source of the real reduction ratios appears (then reissues can be chained with their factor).
+
+## [2026-11-28] Open: mergers where only the buyer's notice exists stay unexplained, valued at 0
+Why: 475 stocks still end "unexplained", about 165 of them last traded at ₹20 or more. Many are known mergers (MINDTREE into LTIMindtree 2022, TATAMETALI into Tata Steel 2024, INOXLEISUR into PVR 2023, GRUH into Bandhan 2019, and IPCL and IBP before 2010). NSE's delisted list doesn't record mergers, and the scheme notice is usually under the *buyer's* symbol, so there's no link to the absorbed company. Valuing them at 0 is conservative but too pessimistic: absorbed companies are usually bought at a premium. It's recorded, not guessed: a merger list (from the user, or from BSE/NSE scheme filings in Phase 3) is the fix.
+Would flip if: such a list is imported.

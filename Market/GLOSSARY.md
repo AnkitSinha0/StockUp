@@ -18,6 +18,7 @@ Every stock-market term the stockUp code or lessons use, in plain words, A–Z. 
 | **BSE code** | A 6-digit number identifying a security on the BSE, e.g. 532540. | — |
 | **CAGR** | Compound annual growth rate: the steady yearly rate that gets from a first value to a last. It uses only those two numbers. | [05](Lesson05-growth-cagr.md) |
 | **Capital employed** | All the money invested in the business: owners' equity plus borrowings. Averaged over the year for ROCE. | [04](Lesson04-quality-roce-cash-debt.md) |
+| **Capital reduction** | A company cancels part of its share capital, often to write off losses or in a restructuring. The share count or face value shrinks, and old holders may keep far less. | [15](Lesson15-when-a-stock-stops-trading.md) |
 | **Cash conversion** | Total operating cash flow ÷ total profit over several years. Near 1 means profit arrives as cash. | [04](Lesson04-quality-roce-cash-debt.md) |
 | **CFO / CFI / CFF** | Cash from operations / investing / financing, the three parts of the cash-flow statement. | [03](Lesson03-three-statements.md) |
 | **Close (closing price)** | NSE's official end-of-day price: a weighted average of the last 30 minutes, not simply the last trade. | [13](Lesson13-prices-splits-total-return.md) |
@@ -25,6 +26,7 @@ Every stock-market term the stockUp code or lessons use, in plain words, A–Z. 
 | **Compounding** | Returns earning further returns; small yearly differences become big ones over decades. | [01](Lesson01-how-investors-make-money.md) |
 | **Compulsory delisting** | The exchange expels a company for breaking its rules. Shares can't be sold on the exchange any more; holders usually recover little. stockUp values it at zero. | [15](Lesson15-when-a-stock-stops-trading.md) |
 | **Consolidated / standalone** | The parent plus all its subsidiaries, or the parent company alone. Consolidated is usually the true picture. | [09](Lesson09-filings.md) |
+| **Consolidation (of shares)** | The opposite of a split: several shares become one (e.g. ten ₹1 shares → one ₹10 share), and the price rises to match. | [13](Lesson13-prices-splits-total-return.md) |
 | **Corporate action** | Something a company does that changes its shares or pays holders: split, bonus, dividend, rights issue, merger, demerger. | [13](Lesson13-prices-splits-total-return.md) |
 | **Correction (restatement)** | A company re-filing or changing previously published numbers. Investors at the time saw the old version. | [10](Lesson10-quarters-years.md) |
 | **D/E (debt-to-equity)** | Borrowings ÷ owners' equity. 0.5 means ₹50 borrowed per ₹100 of owners' money. | [04](Lesson04-quality-roce-cash-debt.md) |
@@ -80,11 +82,13 @@ Every stock-market term the stockUp code or lessons use, in plain words, A–Z. 
 | **ROCE** | Return on capital employed = EBIT ÷ capital employed: profit per ₹100 used in the business. | [04](Lesson04-quality-roce-cash-debt.md) |
 | **Sector-relative** | Comparing a company only with others in its industry, so software isn't judged against steel. | [04](Lesson04-quality-roce-cash-debt.md), [08](Lesson08-factors-scoring.md) |
 | **Series (EQ / BE / BZ)** | NSE's trading category: EQ normal shares; BE trade-to-trade (surveillance, a warning sign); BZ companies that broke listing rules. | [13](Lesson13-prices-splits-total-return.md) |
+| **Special dividend** | A one-off extra dividend, often after selling a business. It can be most of the share price. | [13](Lesson13-prices-splits-total-return.md) |
 | **Stock split** | One share becomes several (e.g. ₹10 face value → two ₹5 shares). The price per share drops, but the value of your holding doesn't. | [13](Lesson13-prices-splits-total-return.md) |
 | **Survivorship bias** | Testing only on companies that still exist today, which leaves out the failures and inflates results. | [12](Lesson12-why-backtests-lie.md) |
 | **Suspension** | Trading in a stock is halted by the exchange. It may resume or later become a delisting; meanwhile you can't sell. | [15](Lesson15-when-a-stock-stops-trading.md) |
 | **Swap ratio** | In a merger, how many shares of the buyer each share of the absorbed company becomes, e.g. 42 HDFC Bank per 25 HDFC (2023). | [15](Lesson15-when-a-stock-stops-trading.md) |
 | **Tax credit (deferred tax)** | Past losses lowering future tax, booked as income. It flatters profit for a while. | [07](Lesson07-valuation.md) |
+| **Tick size** | The smallest step a price can move: 5 paise on NSE for most of these years. Under ₹2 one tick is a big percentage move. | [13](Lesson13-prices-splits-total-return.md) |
 | **Ticker reuse** | The exchange gives a dead company's symbol to a new, unrelated company. | [12](Lesson12-why-backtests-lie.md) |
 | **TRI (total return index)** | An index that includes reinvested dividends. stockUp benchmarks against Nifty 500 TRI, never the price index. | [14](Lesson14-indices-benchmarks.md), [13](Lesson13-prices-splits-total-return.md) |
 | **TTM** | Trailing twelve months: the latest four quarters added up. | [10](Lesson10-quarters-years.md) |

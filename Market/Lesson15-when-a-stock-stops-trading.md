@@ -39,7 +39,10 @@ The lazy version books ₹40,000 for stock D that nobody could ever collect. Acr
   - a merger also ends at the last price, because the market already prices the swap ratio in;
   - compulsory delisting, liquidation and suspension end at **zero**, because nobody can sell those shares;
   - a company back after years under a new name (often after insolvency) ends at zero for the old holders;
+  - the **same company under a new ISIN** after a trading pause (a consolidation or capital reduction) is *reissued*. It keeps its value only when the new price is the old one times a plain share-count change: SEINVEST's ₹1 → ₹10 consolidation of 2011 reopened at 10.5× its last price. When nothing fits, it ends at zero. Ruchi Soya came back after an insolvency plan at 4.8× its last price, which is no plain change, and NSE's files don't say what old holders kept;
   - an ending with no record is **unexplained**. It is counted and valued at zero, never quietly given a price.
+- **Only shares are judged.** Rights entitlements end by design within weeks, and funds aren't in the stock universe, so neither gets an ending.
+- **The known gap: mergers.** In a merger, NSE's notice usually sits under the *buyer's* symbol, so the absorbed company often has no record of its own (Mindtree into LTIMindtree, Tata Metaliks into Tata Steel). Until a merger list is added, those count as unexplained and end at zero. That's too pessimistic for them, since absorbed companies are usually bought at a premium.
 - **NSE's delisted list stops in November 2020.** After that, endings come from merger notices and from whether the company is still on NSE's list of listed companies.
 - **Before 2011 renames looked like deaths.** Price files had no ISIN, so a pre-2011 rename appeared as one company dying and a new one being born. The symbol-change list joins the two histories back together.
 
