@@ -135,6 +135,24 @@ endings:
     suspended: 0               # can't be sold while suspended
     unexplained: 0             # no record: assume the worst, and count it
 
+# Company results filings (stockup fetch filings). See Market/Lesson09.
+# NSE moved its website to nseindia.in in late 2026: the .com API answers with a permanent
+# redirect there (certificate checked: National Stock Exchange of India Ltd.). The daily
+# archives (bhavcopy, PR bundle) still work on nseindia.com. Not part of the rules hash.
+filings:
+  home_url: "https://www.nseindia.in/"
+  referer: "https://www.nseindia.in/companies-listing/corporate-filings-financial-results"
+  # The results API (periods up to Dec 2024): one request per list and month.
+  results_list_url: "https://www.nseindia.in/api/corporates-financial-results?index=equities&period={PERIOD}&from_date={FROM}&to_date={TO}"
+  # SEBI's integrated filing (from 2025): one request per month; it ignores the period filter.
+  integrated_list_url: "https://www.nseindia.in/api/integrated-filing-results?index=equities&from_date={FROM}&to_date={TO}&size={SIZE}"
+  xbrl_hosts: [nsearchives.nseindia.in, nsearchives.nseindia.com]
+  results_from: "2018-09"        # XBRL links start around Sep 2018; earlier rows have none
+  results_periods: [Quarterly, Annual, Half-Yearly]
+  integrated_from: "2025-01"
+  integrated_page_size: 10000    # the busiest month seen had 3,755 rows; a short page is refused
+  relist_days: 15                # late rows for a month can appear for a while after it ends
+
 # Index series. NSE renamed indices over the years; each id lists every name it was
 # printed under in the PR bundle's pd file, oldest first (checked with
 # `stockup indices names`).

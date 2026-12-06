@@ -1,7 +1,7 @@
 # Daily catch-up of NSE price files. Run by the "stockUp daily fetch" scheduled task
 # (see install-daily-task.ps1); safe to run by hand too.
 #
-# It calls `stockup fetch prices`, then `stockup fetch bundles`. Each downloads every
+# It calls `stockup fetch prices`, `stockup fetch bundles`, then `stockup fetch filings`. Each downloads every
 # missing day and stops politely. A second copy started while one is running exits at
 # once (run lock).
 # Output is appended to data\logs\fetch-prices-YYYY-MM-DD.log.
@@ -21,5 +21,12 @@ Add-Content -Path $log -Value ("==== prices exit code {0}" -f $prices)
 cmd /c "`"$root\bin\stockup.exe`" fetch bundles >> `"$log`" 2>&1"
 $bundles = $LASTEXITCODE
 Add-Content -Path $log -Value ("==== bundles exit code {0}" -f $bundles)
+# Company results filings (Phase 3): new monthly list rows and their XBRL files. During the
+# multi-day backfill this continues where the last run stopped; the 7 h budget keeps it
+# inside the task's 8 h limit.
+cmd /c "`"$root\bin\stockup.exe`" fetch filings -for 7h >> `"$log`" 2>&1"
+$filings = $LASTEXITCODE
+Add-Content -Path $log -Value ("==== filings exit code {0}" -f $filings)
 if ($prices -ne 0) { exit $prices }
-exit $bundles
+if ($bundles -ne 0) { exit $bundles }
+exit $filings

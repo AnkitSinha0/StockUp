@@ -49,6 +49,15 @@ Usage:
   stockup indices show ALIAS [-days N]  an index series joined across NSE's renames
   stockup indices import [-dir PATH]    import index files (price index, TRI) downloaded
                                         by hand from niftyindices.com into data/inbox/tri
+  stockup fetch filings [-for 7h] [-limit N] [-lists-only] [-symbols TCS,ITC]
+                                        download NSE's monthly lists of company results
+                                        and every XBRL results file they point at, then
+                                        parse each file's headline numbers; resumable
+  stockup filings ingest                rebuild the filings tables from the raw store
+  stockup filings status                lists, files and parses stored
+  stockup filings show SYMBOL [-period YYYY-MM-DD] [-view consolidated|standalone]
+                                        a company's results filings; with -period, their
+                                        headline numbers (for checks against published results)
   stockup prices status                 what's stored: days, securities, rows
   stockup prices show SYMBOL [-on DATE] [-days N]
                                         last N days of raw prices for a symbol
@@ -70,7 +79,7 @@ func run(args []string) error {
 		return errors.New("no command")
 	}
 	cmd, rest := args[0], args[1:]
-	if (cmd == "config" || cmd == "raw" || cmd == "fetch" || cmd == "prices" || cmd == "rebuild" || cmd == "bundles" || cmd == "returns" || cmd == "endings" || cmd == "indices") && len(rest) > 0 {
+	if (cmd == "config" || cmd == "raw" || cmd == "fetch" || cmd == "prices" || cmd == "rebuild" || cmd == "bundles" || cmd == "returns" || cmd == "endings" || cmd == "indices" || cmd == "filings") && len(rest) > 0 {
 		cmd, rest = cmd+" "+rest[0], rest[1:]
 	}
 	switch cmd {
@@ -102,6 +111,14 @@ func run(args []string) error {
 		return indicesShow(rest)
 	case "indices import":
 		return indicesImport(rest)
+	case "fetch filings":
+		return fetchFilings(rest)
+	case "filings ingest":
+		return filingsIngest(rest)
+	case "filings status":
+		return filingsStatus(rest)
+	case "filings show":
+		return filingsShow(rest)
 	case "prices status":
 		return pricesStatus(rest)
 	case "prices show":

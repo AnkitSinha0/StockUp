@@ -16,5 +16,5 @@ $trigger = New-ScheduledTaskTrigger -Daily -At '20:00'
 $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -MultipleInstances IgnoreNew `
     -ExecutionTimeLimit (New-TimeSpan -Hours 8) -DontStopIfGoingOnBatteries -AllowStartIfOnBatteries
 Register-ScheduledTask -TaskName 'stockUp daily fetch' -Action $action -Trigger $trigger -Settings $settings `
-    -Description 'Downloads missing NSE daily price files for stockUp (stockup fetch prices).' -Force | Out-Null
+    -Description 'Downloads missing NSE price files, PR bundles and results filings for stockUp (stockup fetch prices, bundles, filings).' -Force | Out-Null
 Get-ScheduledTask -TaskName 'stockUp daily fetch' | Select-Object TaskName, State

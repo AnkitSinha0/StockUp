@@ -62,6 +62,17 @@ endings:
 indices:
   aliases:
     nifty50: ["S&P CNX Nifty", "Nifty 50"]
+filings:
+  home_url: "https://example.test/"
+  referer: "https://example.test/page"
+  results_list_url: "https://example.test/r?p={PERIOD}&f={FROM}&t={TO}"
+  integrated_list_url: "https://example.test/i?f={FROM}&t={TO}&s={SIZE}"
+  xbrl_hosts: [archive.example.test]
+  results_from: "2018-09"
+  results_periods: [Quarterly, Annual]
+  integrated_from: "2025-01"
+  integrated_page_size: 10000
+  relist_days: 15
 `
 
 func load(t *testing.T, body string) (*Config, error) {
@@ -111,6 +122,11 @@ func TestBadConfigsAreRejected(t *testing.T) {
 		{"plain http", `udiff_bhavcopy_url: "https://`, `udiff_bhavcopy_url: "http://`, "must start with https://"},
 		{"udiff before start", `udiff_from: "2024-07-08"`, `udiff_from: "2001-01-01"`, "udiff_from is before start_date"},
 		{"repeated series", "series: [EQ, BE, BZ]", "series: [EQ, BE, EQ]", "repeated"},
+		{"month as a date", `results_from: "2018-09"`, `results_from: "2018-09-01"`, "not YYYY-MM"},
+		{"host with scheme", "xbrl_hosts: [archive.example.test]", "xbrl_hosts: [https://archive.example.test]", "not a bare host name"},
+		{"unknown list period", "results_periods: [Quarterly, Annual]", "results_periods: [Quarterly, Yearly]", `"Yearly" is not Quarterly`},
+		{"list url without size", "&s={SIZE}", "", "missing placeholder {SIZE}"},
+		{"tiny page", "integrated_page_size: 10000", "integrated_page_size: 20", "outside 100..100000"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

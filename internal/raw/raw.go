@@ -178,6 +178,29 @@ func (s *Store) Latest(ctx context.Context, source, key string) (f File, body []
 	return f, body, true, nil
 }
 
+// Read returns a registered file by id and its bytes, re-checked against the recorded hash.
+func (s *Store) Read(ctx context.Context, id int64) (File, []byte, error) {
+	var f File
+	var url sql.NullString
+	var fetched int64
+	err := s.DB.QueryRowContext(ctx, `SELECT id, source, logical_key, version, url, rel_path, sha256, size_bytes, fetched_at
+		FROM raw_files WHERE id = ?`, id).
+		Scan(&f.ID, &f.Source, &f.Key, &f.Version, &url, &f.RelPath, &f.SHA256, &f.Size, &fetched)
+	if err != nil {
+		return File{}, nil, fmt.Errorf("raw file %d: %w", id, err)
+	}
+	f.URL, f.FetchedAt = url.String, time.Unix(fetched, 0).UTC()
+	body, err := os.ReadFile(filepath.Join(s.Dir, filepath.FromSlash(f.RelPath)))
+	if err != nil {
+		return File{}, nil, fmt.Errorf("raw file %s: %w", f.RelPath, err)
+	}
+	sum := sha256.Sum256(body)
+	if hex.EncodeToString(sum[:]) != f.SHA256 {
+		return File{}, nil, fmt.Errorf("raw file %s changed on disk since it was saved; run `stockup raw verify`", f.RelPath)
+	}
+	return f, body, nil
+}
+
 // Problem is one integrity failure found by Verify.
 type Problem struct {
 	RelPath string

@@ -231,3 +231,52 @@ Would flip if: a source of the real reduction ratios appears (then reissues can 
 ## [2026-11-28] Open: mergers where only the buyer's notice exists stay unexplained, valued at 0
 Why: 475 stocks still end "unexplained", about 165 of them last traded at ₹20 or more. Many are known mergers (MINDTREE into LTIMindtree 2022, TATAMETALI into Tata Steel 2024, INOXLEISUR into PVR 2023, GRUH into Bandhan 2019, and IPCL and IBP before 2010). NSE's delisted list doesn't record mergers, and the scheme notice is usually under the *buyer's* symbol, so there's no link to the absorbed company. Valuing them at 0 is conservative but too pessimistic: absorbed companies are usually bought at a premium. It's recorded, not guessed: a merger list (from the user, or from BSE/NSE scheme filings in Phase 3) is the fix.
 Would flip if: such a list is imported.
+
+## [2026-12-06] Results come from NSE's monthly filing lists, on NSE's new nseindia.in host
+Why: the 2026-12-06 spike found that the results APIs on www.nseindia.com now answer 301 → www.nseindia.in. Its certificate is issued to "National Stock Exchange of India Ltd." (DigiCert), so it's NSE's own new domain, and the XBRL archive links moved to nsearchives.nseindia.in. A date-range query returns every company's filings for a month with no cap: 1,688 rows for Nov 2018, SBI included. So the lists cost about 330 requests in total, not one per company. There are two APIs:
+- **results** (periods to Dec 2024): queried per list (Quarterly, Annual, Half-Yearly). The March Quarterly and Annual rows usually point at the same XBRL file, so downloads dedupe by file name.
+- **integrated** (2025 on): ignores the period filter and `page`, but honours `size`. A page short of `totalCount` is refused.
+
+A month is fetched again until `filings.relist_days` (15) after it ends, then never.
+Alternative considered: one request per company (moatscan's way). Rejected: about 3,000 companies × 2 APIs, and delisted companies would have to be known in advance.
+Would flip if: the range query starts capping rows. Then compare one month's total with per-company queries.
+
+## [2026-12-06] A filing's available_at is NSE's broadcast time of the XBRL file, else its filing time (estimated)
+Why: the list's broadcast time is when the machine-readable file was disseminated, and in 2018–19 that was often weeks after the PDF results. SBI's Sep-2018 quarter shows 29 Nov 2018, though SBI announced in early November. Using it is late but never early, which is the safe direction (Lesson 12). When the broadcast time is missing, the filing time is used and marked estimated (`available_est`). The results API has `filingDate` and `exchdisstime` (the later one is used). Every SEBI integrated revision has no broadcast time but has a `revised_Date`. A file named by several rows is public from the earliest of them.
+Alternative considered: the legal deadline whenever the broadcast time is missing. Rejected: a real filing time is better evidence than a worst case, and a late filer's time can be *after* the deadline.
+Would flip if: a source of the original announcement times appears (BSE/NSE announcement feeds). Numbers could then be dated to the PDF results, earlier.
+
+## [2026-12-06] Store only the headline numbers; everything else is re-read from the raw store when needed
+Why: a file carries about 600 facts, many of them segment rows, breakdowns and text. At about 130,000 files, storing all of them would be about 80 M rows. `xbrl_facts` keeps the dimensionless numeric facts, as filed (rupees, shares, ₹/share), with element names stored once in `xbrl_elements`. Facts are linked to the parse, which is replaced when `ParserVersion` changes. A number the company didn't report has no row (not reported ≠ 0).
+Alternative considered: all facts (moatscan's choice at 391 files). Rejected at this scale.
+Would flip if: Phase 5/6 need segments or breakdown rows for many companies. Then bump `ParserVersion` and widen the filter; `filings ingest` re-reads the raw files.
+
+## [2026-12-06] The XBRL reader is written for stockUp, from moatscan's recorded findings, not its code
+Why: CLAUDE.md says moatscan's code is not copied. (A copy was made by mistake this session and removed before anything was committed.) The reader repairs the two defects moatscan's survey recorded: stated periods beat declared ones, and missing main contexts are rebuilt from stated dates or from `<X>D`'s end. Unlike moatscan, one bad fact is skipped and counted (`xbrl_parses.skipped`) instead of failing the file: in a 130,000-file backfill, one malformed number shouldn't hide the other 599. Checked on moatscan's 391 real files: 0 failures, and 270 files repaired, the same count moatscan reported. The fact count is 244,941 vs moatscan's 244,851.
+Would flip if: skipped facts turn out to hide systematic problems. Then the affected files fail and are listed.
+
+## [2026-12-06] The preferred view downloads first; the backfill runs for days inside the daily task's lock
+Why: the lists point at roughly 100–130 k files. At NSE's 3 s politeness gap that's 4–5 days. The order is: the preferred view of each company and period (consolidated if the company filed one for that period, else standalone), newest period first, then the rest. So a usable dataset exists early (mutation-checked: flipping the priority fails the test). `fetch filings` takes the same run lock as prices. The daily task now runs `fetch filings -for 7h` after prices and bundles, which keeps it inside the task's 8 h limit, so the backfill continues every night and then stays current.
+Would flip if: NSE starts blocking at this request volume. Then lengthen the gap for documents only.
+
+## [2026-12-06] Filings match a security by ISIN, then symbol, on the period end, then the publish day
+Why: nothing joins without a date. ISIN names one share class. The integrated API has no ISIN, so the symbol is the fallback. The period end comes first, the publish day second, so a company renamed between the two still matches. Unmatched rows are tried again on every `filings ingest`, because a company's first results can precede its first trading day. `rebuild prices` now re-ingests filings too, since it renumbers securities.
+Would flip if: a share class with no ISIN in the list (integrated) is matched to the wrong line by symbol. Then use the XBRL file's own ISIN or BSE code as a second key.
+
+## [2026-12-06] Real exchange files stay out of the repo; tests on them are opt-in
+Why: the repo is public, and SPEC §2.4 says raw exchange data is never published. The XBRL and list tests use made-up documents shaped like the real ones. The real-file runs read a folder named in `STOCKUP_XBRL_DIR` or `STOCKUP_LIST_DIR`.
+
+## [2026-12-07] Facts are stored as filed, even when the company's own sums don't add up; Phase 4 picks the usable line
+Why: Amara Raja's (ARE&M) FY2025 consolidated filing reports profit for the period ₹944.67 crore, but "attributable to owners" ₹0 and "to non-controlling interests" ₹0. The two should add up to the total, so the zeros are a filing error. moatscan had copied the 0 into its table, and stockUp stores it too. That is correct for a store of what was filed, wrong for a score. Phase 4's as-of reader will use profit for the period whenever owners + non-controlling ≠ total, and record the fallback.
+Would flip if: a company is found where the total itself is the wrong line.
+
+## [2026-12-07] Phase 3 gate check: 7 companies, every year both sources have
+Run on the first 459 real files (TCS, ITC, Reliance, L&T, Amara Raja, Suzlon, Infosys):
+- **Against moatscan's reconciled annual table** (an independently written parser of the same NSE files; moatscan itself was checked against Screener and annual reports): all 88 company-view-years agree on full-year revenue and profit to the rupee crore. Equity matches in all 45 years where both have it. Pre-FY2023 March filings carry no balance sheet in either source.
+- **Against published results:** TCS FY2024 consolidated revenue ₹2,40,893 cr and profit to owners ₹45,908 cr; Infosys FY2024 ₹1,53,670 cr and ₹26,233 cr.
+- 0 of 459 files failed to parse, and 301 needed a context repair. 2 files listed by NSE are missing from its archive (404).
+What it doesn't prove: the same NSE files feed both sides of the moatscan comparison. Only the published-results checks are independent of NSE's XBRL.
+
+## [2026-12-07] An integrated page is refused only when it has fewer rows than totalCount; a bad list no longer blocks documents
+Why: the first backfill run stopped after 22 s. NSE answered integrated_2026-11 with 3,222 rows and a totalCount of 7, minutes after a fetch where both were 3,222. The guard is against a cut-off page, so only rows < totalCount is refused. Rows > totalCount keep every row and print a note. Also, `fetch filings` now reports a list error and still downloads documents, and the error still sets the exit code. One unreadable list must not stall a multi-day backfill.
+Would flip if: a page with more rows than totalCount turns out to hold rows from outside the requested month (then filter rows by date).

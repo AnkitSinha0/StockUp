@@ -40,7 +40,22 @@ type Config struct {
 	Returns    returns.Rules
 	Endings    endings.Rules
 	Indices    map[string][]string // index id → names NSE printed it under over the years
-	File       string              // absolute path of the file this was loaded from
+	Filings    Filings
+	File       string // absolute path of the file this was loaded from
+}
+
+// Filings configures company results filings (Phase 3, stockup fetch filings).
+type Filings struct {
+	HomeURL            string   // visited once per run first, like a browser, to receive cookies
+	Referer            string   // the NSE page that normally calls the list APIs
+	ResultsListURL     string   // template with {PERIOD} {FROM} {TO}
+	IntegratedListURL  string   // template with {FROM} {TO} {SIZE}
+	XBRLHosts          []string // an XBRL link is downloaded only from these hosts
+	ResultsFrom        string   // first month (YYYY-MM) of the results API lists
+	ResultsPeriods     []string // Quarterly, Annual, Half-Yearly
+	IntegratedFrom     string   // first month (YYYY-MM) of the integrated API lists
+	IntegratedPageSize int      // one request per month must return every row
+	RelistDays         int      // a month's list is fetched again until this many days after it ends
 }
 
 // Prices controls the daily price files (NSE bhavcopies).
@@ -105,6 +120,19 @@ type fileConfig struct {
 	Returns    *fileReturns    `yaml:"returns"`
 	Endings    *fileEndings    `yaml:"endings"`
 	Indices    *fileIndices    `yaml:"indices"`
+	Filings    *fileFilings    `yaml:"filings"`
+}
+type fileFilings struct {
+	HomeURL            *string  `yaml:"home_url"`
+	Referer            *string  `yaml:"referer"`
+	ResultsListURL     *string  `yaml:"results_list_url"`
+	IntegratedListURL  *string  `yaml:"integrated_list_url"`
+	XBRLHosts          []string `yaml:"xbrl_hosts"`
+	ResultsFrom        *string  `yaml:"results_from"`
+	ResultsPeriods     []string `yaml:"results_periods"`
+	IntegratedFrom     *string  `yaml:"integrated_from"`
+	IntegratedPageSize *int     `yaml:"integrated_page_size"`
+	RelistDays         *int     `yaml:"relist_days"`
 }
 type fileEndings struct {
 	ActiveDays          *int               `yaml:"active_days"`
@@ -426,6 +454,47 @@ func parse(raw []byte, abs string) (*Config, error) {
 		c.Disclosure.AnnualDays = days(f.Disclosure.AnnualDays, "disclosure_deadlines.annual_days", bad)
 	}
 
+	if f.Filings == nil {
+		bad("filings: section missing")
+	} else {
+		ff := f.Filings
+		c.Filings.HomeURL = urlTemplate(ff.HomeURL, "filings.home_url", nil, bad)
+		c.Filings.Referer = urlTemplate(ff.Referer, "filings.referer", nil, bad)
+		c.Filings.ResultsListURL = urlTemplate(ff.ResultsListURL, "filings.results_list_url", []string{"{PERIOD}", "{FROM}", "{TO}"}, bad)
+		c.Filings.IntegratedListURL = urlTemplate(ff.IntegratedListURL, "filings.integrated_list_url", []string{"{FROM}", "{TO}", "{SIZE}"}, bad)
+		if len(ff.XBRLHosts) == 0 {
+			bad("filings.xbrl_hosts: missing or empty")
+		}
+		for _, h := range ff.XBRLHosts {
+			if h == "" || strings.ContainsAny(h, "/: ") {
+				bad("filings.xbrl_hosts: %q is not a bare host name", h)
+			}
+			c.Filings.XBRLHosts = append(c.Filings.XBRLHosts, strings.ToLower(h))
+		}
+		c.Filings.ResultsFrom = month(ff.ResultsFrom, "filings.results_from", bad)
+		c.Filings.IntegratedFrom = month(ff.IntegratedFrom, "filings.integrated_from", bad)
+		if len(ff.ResultsPeriods) == 0 {
+			bad("filings.results_periods: missing or empty")
+		}
+		for _, p := range ff.ResultsPeriods {
+			switch p {
+			case "Quarterly", "Annual", "Half-Yearly":
+				c.Filings.ResultsPeriods = append(c.Filings.ResultsPeriods, p)
+			default:
+				bad("filings.results_periods: %q is not Quarterly, Annual or Half-Yearly", p)
+			}
+		}
+		switch v := ff.IntegratedPageSize; {
+		case v == nil:
+			bad("filings.integrated_page_size: missing")
+		case *v < 100 || *v > 100000:
+			bad("filings.integrated_page_size: %d is outside 100..100000", *v)
+		default:
+			c.Filings.IntegratedPageSize = *v
+		}
+		c.Filings.RelistDays = days(ff.RelistDays, "filings.relist_days", bad)
+	}
+
 	if len(errs) > 0 {
 		return nil, fmt.Errorf("%s has %d problem(s):\n%w", abs, len(errs), errors.Join(errs...))
 	}
@@ -504,6 +573,19 @@ func urlTemplate(v *string, key string, placeholders []string, bad func(string, 
 		}
 	}
 	return s
+}
+
+// month reads "YYYY-MM".
+func month(v *string, key string, bad func(string, ...any)) string {
+	if v == nil {
+		bad("%s: missing", key)
+		return ""
+	}
+	if _, err := time.Parse("2006-01", *v); err != nil || len(*v) != 7 {
+		bad("%s: %q is not YYYY-MM", key, *v)
+		return ""
+	}
+	return *v
 }
 
 func days(v *int, key string, bad func(string, ...any)) int {

@@ -40,9 +40,10 @@ TCS's FY2024 profit, from the official file:
 
 ## 3. How stockUp uses this
 
-- **Phase 3** fetches XBRL results from NSE and stores every number with its **broadcast time** as `available_at`. Phase 0 already built that time model.
-- **Every version is kept.** A correction is a new version with its own time, and the old one is never overwritten. A backtest therefore sees what people actually saw on each date (Lesson 12).
-- **Unknown publish time.** If the publish time is unknown, stockUp assumes the legal deadline (45 or 60 days), so the number can never be used too early.
+- **Phase 3** fetches NSE's monthly lists of results filings, then every XBRL file they point at, and stores each company's headline numbers. Each filing's `available_at` is NSE's **broadcast time** from the list.
+- **That time is the machine-readable file's, and it can be late.** In 2018–19 many companies uploaded the XBRL file days or weeks after announcing results as a PDF. SBI's Sep-2018 quarter, for example, shows 29 Nov 2018, though SBI announced in early November. stockUp uses the later time. It costs a little freshness but can never show a number before it was public.
+- **Every version is kept.** A correction is a new filing with its own time, and the old one is never overwritten. SEBI's integrated filings mark these as "Revision". A backtest therefore sees what people actually saw on each date (Lesson 12).
+- **Unknown publish time.** If NSE gives no broadcast time, stockUp uses the filing time and marks it estimated. If there's no time at all, Phase 4 falls back to the legal deadline (45 or 60 days), so the number can never be used too early.
 - **Default view.** Consolidated figures attributable to owners are the default.
 - **Phase 5** reads shareholding, pledges and announcements the same way, as dated events.
 

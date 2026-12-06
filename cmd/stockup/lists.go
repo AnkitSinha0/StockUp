@@ -64,7 +64,11 @@ func rebuildPrices(args []string) error {
 		return err
 	}
 	defer ndb.Close()
-	return ingestBundles(ctx, c, ndb)
+	if err := ingestBundles(ctx, c, ndb); err != nil {
+		return err
+	}
+	// Results filings link to securities too.
+	return ingestFilings(ctx, c, ndb)
 }
 
 // fetchLists downloads NSE's four reference lists, keeps each new version in the raw
